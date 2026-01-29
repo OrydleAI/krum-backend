@@ -1,0 +1,58 @@
+"""
+Project model for user projects.
+"""
+
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.infrastructure.db.base import Base
+
+
+class ProjectModel(Base):
+    """Project model representing user projects."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="active"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=datetime.utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+    latest_thread_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    langgraph_thread_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sandbox_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    # Relationships
+    user = relationship("UserModel", back_populates="projects")
+    threads = relationship(
+        "ProjectThreadModel", 
+        back_populates="project", 
+        cascade="all, delete",
+        foreign_keys="ProjectThreadModel.project_id"
+    )
+    sandbox = relationship(
+        "ProjectSandboxModel",
+        back_populates="project",
+        cascade="all, delete",
+        uselist=False,
+        foreign_keys="ProjectSandboxModel.project_id"
+    )
+
+    # Indexes
+    __table_args__ = (Index("idx_projects_user_id", "user_id"),)
+
+    def __repr__(self) -> str:
+        return f"<Project(id={self.id}, name='{self.name}', user_id={self.user_id})>"

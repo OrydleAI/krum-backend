@@ -1,0 +1,340 @@
+"""
+Tools API routes.
+
+Provides endpoints for AI agents to execute sandbox operations.
+The project_id is used to lookup the sandbox_id from cache/DB.
+
+NOTE: These endpoints are for INTERNAL use by LangGraph agents only.
+Authentication is not required as LangGraph is a trusted backend service.
+"""
+
+import logging
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import ValidationError
+
+from app.api.deps import DBSessionDep
+from app.domain.projects.exceptions import (
+    ProjectNotFoundError,
+    SandboxNotFoundError,
+)
+from app.schemas.tool import (
+    ToolExecuteRequest,
+    ToolResponse,
+    ToolListResponse,
+    ToolInfo,
+    TOOL_PARAMS,
+    TOOL_DESCRIPTIONS,
+)
+from app.services.tools import SyncToolsService, get_sandbox_cache
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def get_tools_service(db: DBSessionDep) -> SyncToolsService:
+    """Dependency to get tools service."""
+    return SyncToolsService(db)
+
+
+# =============================================================================
+# Tool Discovery
+# =============================================================================
+
+@router.get(
+    "/",
+    response_model=ToolListResponse,
+    summary="List available tools",
+)
+async def list_tools():
+    """
+    Get list of available tools and their parameter schemas.
+    
+    This endpoint helps AI agents discover what tools are available
+    and how to use them.
+    """
+    tools = []
+    for tool_name, description in TOOL_DESCRIPTIONS.items():
+        param_class = TOOL_PARAMS.get(tool_name)
+        param_schema = param_class.model_json_schema() if param_class else {}
+        
+        tools.append(ToolInfo(
+            name=tool_name,
+            description=description,
+            parameters=param_schema.get("properties", {}),
+        ))
+    
+    return ToolListResponse(tools=tools, count=len(tools))
+
+
+# =============================================================================
+# Tool Execution
+# =============================================================================
+
+@router.post(
+    "/{project_id}/execute",
+    response_model=ToolResponse,
+    summary="Execute a tool",
+)
+async def execute_tool(
+    project_id: int,
+    request: ToolExecuteRequest,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """
+    Execute a tool in the sandbox associated with the project.
+    
+    The project_id is used to look up the sandbox_id from cache
+    (or database on cache miss). The tool is then executed in that sandbox.
+    
+    **Available Tools:**
+    - `file_read`: Read file content
+    - `file_write`: Write content to file
+    - `file_delete`: Delete file
+    - `file_search_content`: Search file contents (grep-like)
+    - `file_find`: Find files by glob pattern
+    - `file_replace_content`: Search and replace in files
+    - `directory_list`: List directory contents
+    - `directory_create`: Create directory
+    - `command_execute`: Execute shell command
+    """
+    tool_name = request.tool_name
+    params = request.parameters
+    
+    # Validate tool exists
+    if tool_name not in TOOL_PARAMS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown tool: {tool_name}. Available tools: {list(TOOL_PARAMS.keys())}",
+        )
+    
+    # Validate parameters
+    param_class = TOOL_PARAMS[tool_name]
+    try:
+        validated_params = param_class(**params)
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid parameters for {tool_name}: {e.errors()}",
+        )
+    
+    # Get tool method
+    tool_method = getattr(service, tool_name, None)
+    if not tool_method:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Tool {tool_name} not implemented",
+        )
+    
+    # Execute tool
+    try:
+        logger.info(f"Executing tool {tool_name} for project {project_id}")
+        result = await tool_method(project_id=project_id, **validated_params.model_dump())
+        return ToolResponse(**result)
+        
+    except SandboxNotFoundError as e:
+        logger.error(f"Sandbox not found for project {project_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No sandbox found for project {project_id}. Create one first.",
+        )
+    except ProjectNotFoundError as e:
+        logger.error(f"Project not found: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e),
+        )
+    except Exception as e:
+        logger.exception(f"Tool execution failed: {e}")
+        return ToolResponse(
+            success=False,
+            error=f"Tool execution failed: {str(e)}",
+            data=None,
+        )
+
+
+# =============================================================================
+# Individual Tool Endpoints (Alternative to generic execute)
+# =============================================================================
+
+@router.post(
+    "/{project_id}/file/read",
+    response_model=ToolResponse,
+    summary="Read file content",
+)
+async def file_read(
+    project_id: int,
+    path: str,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Read file content from sandbox."""
+    try:
+        result = await service.file_read(project_id=project_id, path=path)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/file/write",
+    response_model=ToolResponse,
+    summary="Write file content",
+)
+async def file_write(
+    project_id: int,
+    path: str,
+    content: str,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Write content to file in sandbox."""
+    try:
+        result = await service.file_write(project_id=project_id, path=path, content=content)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.delete(
+    "/{project_id}/file",
+    response_model=ToolResponse,
+    summary="Delete file",
+)
+async def file_delete(
+    project_id: int,
+    path: str,
+    recursive: bool = False,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Delete file from sandbox."""
+    try:
+        result = await service.file_delete(project_id=project_id, path=path, recursive=recursive)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/file/search",
+    response_model=ToolResponse,
+    summary="Search file contents",
+)
+async def file_search_content(
+    project_id: int,
+    path: str,
+    pattern: str,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Search file contents (grep-like)."""
+    try:
+        result = await service.file_search_content(project_id=project_id, path=path, pattern=pattern)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/file/find",
+    response_model=ToolResponse,
+    summary="Find files by pattern",
+)
+async def file_find(
+    project_id: int,
+    path: str,
+    pattern: str,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Find files by glob pattern."""
+    try:
+        result = await service.file_find(project_id=project_id, path=path, pattern=pattern)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.get(
+    "/{project_id}/directory",
+    response_model=ToolResponse,
+    summary="List directory contents",
+)
+async def directory_list(
+    project_id: int,
+    path: str = "",
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """List directory contents."""
+    try:
+        result = await service.directory_list(project_id=project_id, path=path)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/directory",
+    response_model=ToolResponse,
+    summary="Create directory",
+)
+async def directory_create(
+    project_id: int,
+    path: str,
+    mode: str = "755",
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Create directory in sandbox."""
+    try:
+        result = await service.directory_create(project_id=project_id, path=path, mode=mode)
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/command",
+    response_model=ToolResponse,
+    summary="Execute command",
+)
+async def command_execute(
+    project_id: int,
+    command: str,
+    cwd: Optional[str] = None,
+    timeout: Optional[int] = None,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """Execute shell command in sandbox."""
+    try:
+        result = await service.command_execute(
+            project_id=project_id,
+            command=command,
+            cwd=cwd,
+            timeout=timeout,
+        )
+        return ToolResponse(**result)
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# =============================================================================
+# Cache Management
+# =============================================================================
+
+@router.get(
+    "/cache/stats",
+    summary="Get cache statistics",
+)
+async def get_cache_stats():
+    """Get sandbox cache statistics."""
+    cache = get_sandbox_cache()
+    return cache.get_stats()
+
+
+@router.post(
+    "/cache/invalidate/{project_id}",
+    summary="Invalidate cache for project",
+)
+async def invalidate_cache(project_id: int):
+    """Invalidate sandbox cache for a specific project."""
+    cache = get_sandbox_cache()
+    cache.invalidate(project_id)
+    return {"message": f"Cache invalidated for project {project_id}"}

@@ -1,0 +1,138 @@
+"""
+Project repository for data access operations.
+"""
+
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.infrastructure.db.models.project import ProjectModel
+from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
+from app.infrastructure.db.models.project_thread import ProjectThreadModel
+
+
+class ProjectRepository:
+    """Repository for project data access."""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def create(
+        self, user_id: int, name: str, description: Optional[str] = None
+    ) -> ProjectModel:
+        """Create a new project."""
+        project = ProjectModel(
+            user_id=user_id,
+            name=name,
+            description=description,
+            status="active",
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        self.db.add(project)
+        await self.db.flush()
+        await self.db.refresh(project)
+        return project
+
+    async def get_by_id(
+        self, project_id: int, user_id: Optional[int] = None
+    ) -> Optional[ProjectModel]:
+        """
+        Get project by ID.
+        
+        Args:
+            project_id: Project ID
+            user_id: Optional user ID for ownership check
+        """
+        query = select(ProjectModel).where(ProjectModel.id == project_id)
+        
+        if user_id is not None:
+            query = query.where(ProjectModel.user_id == user_id)
+        
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_by_id_with_relations(
+        self, project_id: int, user_id: Optional[int] = None
+    ) -> Optional[ProjectModel]:
+        """Get project with threads and sandbox loaded."""
+        query = (
+            select(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .options(
+                selectinload(ProjectModel.threads),
+                selectinload(ProjectModel.sandbox),
+            )
+        )
+        
+        if user_id is not None:
+            query = query.where(ProjectModel.user_id == user_id)
+        
+        result = await self.db.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_all_by_user(self, user_id: int) -> list[ProjectModel]:
+        """Get all active projects for a user, ordered by most recently updated."""
+        result = await self.db.execute(
+            select(ProjectModel)
+            .where(ProjectModel.user_id == user_id)
+            .where(ProjectModel.status == "active")
+            .options(
+                selectinload(ProjectModel.threads),
+                selectinload(ProjectModel.sandbox),
+            )
+            .order_by(ProjectModel.updated_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def update(
+        self, project_id: int, data: dict
+    ) -> Optional[ProjectModel]:
+        """Update project fields."""
+        data["updated_at"] = datetime.utcnow()
+        
+        await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .values(**data)
+        )
+        await self.db.commit()
+        
+        return await self.get_by_id(project_id)
+
+    async def soft_delete(self, project_id: int) -> bool:
+        """Soft delete a project by setting status to 'deleted'."""
+        result = await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .values(status="deleted", updated_at=datetime.utcnow())
+        )
+        await self.db.commit()
+        return result.rowcount > 0
+
+    async def update_latest_thread(
+        self, project_id: int, langgraph_thread_id: str
+    ) -> None:
+        """Update project's latest thread ID."""
+        await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .values(
+                latest_thread_id=langgraph_thread_id,
+                updated_at=datetime.utcnow(),
+            )
+        )
+
+    async def increment_thread_count(self, project_id: int) -> None:
+        """Increment project's thread count."""
+        await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .values(
+                langgraph_thread_count=ProjectModel.langgraph_thread_count + 1,
+                updated_at=datetime.utcnow(),
+            )
+        )

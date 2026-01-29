@@ -1,0 +1,141 @@
+"""
+Sandbox request and response schemas.
+"""
+
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+# =============================================================================
+# Request Schemas
+# =============================================================================
+
+class SandboxCreateRequest(BaseModel):
+    """Request to create sandbox for project."""
+    
+    resources: Optional[dict] = Field(
+        default=None,
+        description="Optional resource config with cpu, memory, disk",
+        examples=[{"cpu": 2, "memory": 4, "disk": 20}],
+    )
+
+
+class FileWriteRequest(BaseModel):
+    """Request to write file content."""
+    
+    path: str = Field(..., description="File path relative to workspace")
+    content: str = Field(..., description="File content")
+
+
+class FileDeleteRequest(BaseModel):
+    """Request to delete file."""
+    
+    path: str = Field(..., description="File path relative to workspace")
+    recursive: bool = Field(default=False, description="Delete recursively")
+
+
+class FolderCreateRequest(BaseModel):
+    """Request to create folder."""
+    
+    path: str = Field(..., description="Folder path relative to workspace")
+    mode: str = Field(default="755", description="Folder permissions")
+
+
+class CommandExecuteRequest(BaseModel):
+    """Request to execute command."""
+    
+    command: str = Field(..., description="Command to execute")
+    cwd: Optional[str] = Field(
+        default=None, description="Working directory relative to workspace"
+    )
+    timeout: Optional[int] = Field(
+        default=None, description="Timeout in seconds"
+    )
+
+
+class CodeRunRequest(BaseModel):
+    """Request to run code."""
+    
+    code: str = Field(..., description="Code to execute")
+    timeout: Optional[int] = Field(
+        default=None, description="Timeout in seconds"
+    )
+
+
+# =============================================================================
+# Response Schemas
+# =============================================================================
+
+class SandboxResponse(BaseModel):
+    """Sandbox details response."""
+    
+    id: str
+    name: Optional[str] = None
+    state: str
+    cpu: Optional[int] = None
+    memory: Optional[int] = None
+    disk: Optional[int] = None
+    work_dir: Optional[str] = None
+    user_home_dir: Optional[str] = None
+    labels: Optional[dict] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    auto_stop_interval: Optional[int] = None
+
+    model_config = {"from_attributes": True}
+
+
+class SandboxStatusResponse(BaseModel):
+    """Sandbox status response."""
+    
+    project_id: int
+    sandbox_id: str
+    sandbox_state: str
+    resources: Optional[dict] = None
+    workspace_path: Optional[str] = None
+    last_accessed_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class FileInfo(BaseModel):
+    """File information."""
+    
+    name: str
+    is_dir: bool
+    size: Optional[int] = None
+    mode: Optional[str] = None
+    mod_time: Optional[str] = None
+
+
+class FileListResponse(BaseModel):
+    """Response for file listing."""
+    
+    path: str
+    files: list[FileInfo]
+
+
+class FileContentResponse(BaseModel):
+    """Response for file content."""
+    
+    path: str
+    content: str
+
+
+class CommandResponse(BaseModel):
+    """Response for command execution."""
+    
+    exit_code: int
+    result: str
+    stdout: Optional[str] = None
+
+
+class PreviewLinkResponse(BaseModel):
+    """Response for preview link."""
+    
+    url: str
+    token: Optional[str] = None
