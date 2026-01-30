@@ -102,7 +102,12 @@ class Settings(BaseSettings):
         alias="DAYTONA_AUTO_STOP_INTERVAL",
         description="Auto-stop interval in minutes",
     )
-
+    sandbox_work_dir: str = Field(
+        default="/home/krum",
+        alias="SANDBOX_WORK_DIR",
+        description="Working directory to create in sandbox",
+    )
+    
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, v: str | list[str]) -> list[str]:

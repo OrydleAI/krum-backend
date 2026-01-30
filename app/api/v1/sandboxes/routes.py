@@ -266,14 +266,15 @@ async def list_files(
 ):
     """List files in sandbox directory."""
     try:
-        files = await service.list_files(
+        result = await service.list_files(
             project_id=project_id,
             user_id=current_user.id,
             path=path,
         )
         return FileListResponse(
-            path=path,
-            files=[FileInfo(**f) for f in files],
+            path=result["path"],
+            work_dir=result["work_dir"],
+            files=[FileInfo(**f) for f in result["files"]],
         )
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

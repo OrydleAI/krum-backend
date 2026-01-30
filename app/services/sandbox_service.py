@@ -154,13 +154,23 @@ class SandboxService:
                 timeout=30,  # Reduced from 90s to fail faster
             )
 
+            # Create working directory in sandbox
+            from app.core.config import get_settings
+            settings = get_settings()
+            try:
+                # Try creating with sudo for absolute path under /home
+                result = sandbox.process.exec(f"sudo mkdir -p {settings.sandbox_work_dir} && sudo chown daytona:daytona {settings.sandbox_work_dir}")
+                logger.info(f"✅ Created working directory: {settings.sandbox_work_dir}")
+            except Exception as e:
+            
+                logger.info(f"Failed Khatam project (couldn't create {settings.sandbox_work_dir}: {e})")
+
             # Store sandbox metadata in database
             sandbox_record = await self.sandbox_repo.create(
                 project_id=project_id,
                 sandbox_id=sandbox.id,
                 sandbox_state=sandbox.state or "started",
                 resources=resources or {"cpu": 2, "memory": 4, "disk": 20},
-                workspace_path=sandbox.get_work_dir(),
             )
 
             # Update project with sandbox_id
@@ -378,7 +388,7 @@ class SandboxService:
 
     async def list_files(
         self, project_id: int, user_id: int, path: str = ""
-    ) -> list[dict]:
+    ) -> dict:
         """
         List files in sandbox directory.
         
@@ -388,27 +398,33 @@ class SandboxService:
             path: Directory path (relative to workspace)
             
         Returns:
-            List of file info dictionaries
+            Dict with path, work_dir, and list of file info dictionaries
         """
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        # Build full path
-        work_dir = sandbox.get_work_dir()
+        # Build full path using configured work directory
+        from app.core.config import get_settings
+        settings = get_settings()
+        work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}".rstrip("/") if path else work_dir
 
         files = sandbox.fs.list_files(full_path)
         
-        return [
-            {
-                "name": f.name,
-                "is_dir": f.is_dir,
-                "size": f.size,
-                "mode": f.mode,
-                "mod_time": f.mod_time,
-            }
-            for f in files
-        ]
+        return {
+            "path": path,
+            "work_dir": work_dir,
+            "files": [
+                {
+                    "name": f.name,
+                    "is_dir": f.is_dir,
+                    "size": f.size,
+                    "mode": f.mode,
+                    "mod_time": f.mod_time,
+                }
+                for f in files
+            ],
+        }
 
     async def read_file(
         self, project_id: int, user_id: int, path: str
@@ -427,7 +443,7 @@ class SandboxService:
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        work_dir = sandbox.get_work_dir()
+        from app.core.config import get_settings; settings = get_settings(); work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
         content = sandbox.fs.download_file(full_path)
@@ -448,7 +464,9 @@ class SandboxService:
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        work_dir = sandbox.get_work_dir()
+        from app.core.config import get_settings
+        settings = get_settings()
+        work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
         sandbox.fs.upload_file(content.encode("utf-8"), full_path)
@@ -468,7 +486,9 @@ class SandboxService:
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        work_dir = sandbox.get_work_dir()
+        from app.core.config import get_settings
+        settings = get_settings()
+        work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
         sandbox.fs.delete_file(full_path, recursive=recursive)
@@ -488,7 +508,9 @@ class SandboxService:
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        work_dir = sandbox.get_work_dir()
+        from app.core.config import get_settings
+        settings = get_settings()
+        work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
         sandbox.fs.create_folder(full_path, mode)
@@ -521,7 +543,9 @@ class SandboxService:
         sandbox_record = await self.get_sandbox(project_id, user_id)
         sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
 
-        work_dir = sandbox.get_work_dir()
+        from app.core.config import get_settings
+        settings = get_settings()
+        work_dir = settings.sandbox_work_dir
         
         # Build working directory
         exec_cwd = None
@@ -596,7 +620,6 @@ class SandboxService:
             "cpu": sandbox.cpu,
             "memory": sandbox.memory,
             "disk": sandbox.disk,
-            "work_dir": sandbox.get_work_dir(),
             "user_home_dir": sandbox.get_user_home_dir(),
             "labels": sandbox.labels,
             "created_at": sandbox.created_at,

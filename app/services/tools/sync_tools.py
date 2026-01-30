@@ -22,11 +22,18 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.infrastructure.daytona.client import get_daytona_client, DaytonaClient
 from app.domain.projects.exceptions import SandboxNotFoundError
 from app.services.sandbox_service import SandboxService
 
 logger = logging.getLogger(__name__)
+
+
+def _get_work_dir() -> str:
+    """Get configured sandbox working directory."""
+    settings = get_settings()
+    return settings.sandbox_work_dir
 
 
 def tool_response(success: bool, data: Any = None, error: Optional[str] = None) -> Dict[str, Any]:
@@ -87,7 +94,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             content = sandbox.fs.download_file(full_path)
@@ -122,7 +129,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             encoded = content.encode("utf-8")
@@ -157,7 +164,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             sandbox.fs.delete_file(full_path, recursive=recursive)
@@ -191,7 +198,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             matches = sandbox.fs.find_files(full_path, pattern)
@@ -234,7 +241,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             result = sandbox.fs.search_files(full_path, pattern)
@@ -271,7 +278,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             
             # Convert relative paths to absolute
             full_paths = [
@@ -326,7 +333,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}".rstrip("/") if path else work_dir
             
             files = sandbox.fs.list_files(full_path)
@@ -371,7 +378,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             sandbox.fs.create_folder(full_path, mode)
@@ -413,7 +420,7 @@ class SyncToolsService:
         """
         try:
             sandbox = await self._get_sandbox(project_id)
-            work_dir = sandbox.get_work_dir()
+            work_dir = _get_work_dir()
             
             # Build working directory
             exec_cwd = None

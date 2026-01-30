@@ -117,6 +117,10 @@ class FileListResponse(BaseModel):
     
     path: str
     files: list[FileInfo]
+    work_dir: Optional[str] = Field(
+        default=None, 
+        description="Absolute workspace directory path in sandbox"
+    )
 
 
 class FileContentResponse(BaseModel):
