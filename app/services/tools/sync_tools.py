@@ -72,10 +72,23 @@ class SyncToolsService:
         """
         Get Daytona sandbox instance for project.
         
-        Uses cached sandbox_id lookup via SandboxService.
+        Automatically ensures sandbox is running before returning.
         """
-        sandbox_id = await self._sandbox_service.get_sandbox_id_cached(project_id)
-        return self.daytona.get_sandbox(sandbox_id)
+        # Get sandbox record from project
+        sandbox_record = await self._sandbox_service.sandbox_repo.get_by_project_id(project_id)
+        if not sandbox_record:
+            raise SandboxNotFoundError(f"No sandbox found for project {project_id}")
+        
+        # Get project to extract user_id (no user check for tool access)
+        project = await self._sandbox_service.project_repo.get_by_id(project_id)
+        if not project:
+            raise SandboxNotFoundError(f"Project {project_id} not found")
+        
+        # Ensure sandbox is running
+        await self._sandbox_service.ensure_sandbox_running(project_id, project.user_id)
+        
+        # Return sandbox instance (non-blocking)
+        return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
     
     # =========================================================================
     # File System Tools
@@ -97,7 +110,7 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
-            content = sandbox.fs.download_file(full_path)
+            content = await self._sandbox_service.daytona_repo.download_file(sandbox, full_path)
             decoded_content = content.decode("utf-8")
             
             logger.info(f"[file_read] Read {len(decoded_content)} chars from {path}")
@@ -133,7 +146,9 @@ class SyncToolsService:
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
             encoded = content.encode("utf-8")
-            sandbox.fs.upload_file(encoded, full_path)
+            await self._sandbox_service.daytona_repo.upload_file(
+                sandbox, encoded, full_path
+            )
             
             logger.info(f"[file_write] Wrote {len(encoded)} bytes to {path}")
             return tool_response(True, data={"bytes_written": len(encoded), "path": path})
@@ -167,7 +182,9 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
-            sandbox.fs.delete_file(full_path, recursive=recursive)
+            await self._sandbox_service.daytona_repo.delete_file(
+                sandbox, full_path, recursive=recursive
+            )
             
             logger.info(f"[file_delete] Deleted {path} (recursive={recursive})")
             return tool_response(True, data={"deleted": path})
@@ -201,7 +218,9 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
-            matches = sandbox.fs.find_files(full_path, pattern)
+            matches = await self._sandbox_service.daytona_repo.find_files(
+                sandbox, full_path, pattern
+            )
             
             results = [
                 {
@@ -244,7 +263,9 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
-            result = sandbox.fs.search_files(full_path, pattern)
+            result = await self._sandbox_service.daytona_repo.search_files(
+                sandbox, full_path, pattern
+            )
             files = result.files if hasattr(result, 'files') else []
             
             logger.info(f"[file_find] Found {len(files)} files matching '{pattern}' in {path}")
@@ -286,7 +307,9 @@ class SyncToolsService:
                 for f in files
             ]
             
-            results = sandbox.fs.replace_in_files(full_paths, pattern, new_value)
+            results = await self._sandbox_service.daytona_repo.replace_in_files(
+                sandbox, full_paths, pattern, new_value
+            )
             
             result_list = [
                 {
@@ -336,7 +359,9 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}".rstrip("/") if path else work_dir
             
-            files = sandbox.fs.list_files(full_path)
+            files = await self._sandbox_service.daytona_repo.list_files(
+                sandbox, full_path
+            )
             
             entries = [
                 {
@@ -381,7 +406,9 @@ class SyncToolsService:
             work_dir = _get_work_dir()
             full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
             
-            sandbox.fs.create_folder(full_path, mode)
+            await self._sandbox_service.daytona_repo.create_folder(
+                sandbox, full_path, mode
+            )
             
             logger.info(f"[directory_create] Created directory {path} with mode {mode}")
             return tool_response(True, data={"created": path, "mode": mode})
@@ -429,24 +456,18 @@ class SyncToolsService:
             else:
                 exec_cwd = work_dir
             
-            response = sandbox.process.exec(
+            result = await self._sandbox_service.daytona_repo.execute_command(
+                sandbox,
                 command,
                 cwd=exec_cwd,
-                env=env,
                 timeout=timeout,
             )
             
-            stdout = response.artifacts.stdout if response.artifacts else response.result
-            
-            logger.info(f"[command_execute] Executed '{command}' with exit code {response.exit_code}")
+            logger.info(f"[command_execute] Executed '{command}' with exit code {result['exit_code']}")
             return tool_response(
-                success=response.exit_code == 0,
-                data={
-                    "exit_code": response.exit_code,
-                    "stdout": stdout,
-                    "result": response.result,
-                },
-                error=None if response.exit_code == 0 else f"Command exited with code {response.exit_code}",
+                success=result["exit_code"] == 0,
+                data=result,
+                error=None if result["exit_code"] == 0 else f"Command exited with code {result['exit_code']}",
             )
             
         except SandboxNotFoundError as e:

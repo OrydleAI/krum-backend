@@ -104,3 +104,43 @@ class SandboxRepository:
         if sandbox:
             await self.db.delete(sandbox)
             await self.db.flush()
+
+    async def update_state_cache(
+        self, sandbox_id: str, state: str
+    ) -> None:
+        """Update sandbox state with fresh timestamp for caching."""
+        await self.db.execute(
+            update(ProjectSandboxModel)
+            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .values(
+                sandbox_state=state,
+                state_checked_at=datetime.utcnow(),
+                updated_at=datetime.utcnow(),
+            )
+        )
+
+    async def increment_failure_count(self, sandbox_id: str) -> None:
+        """Increment failure counter for circuit breaker."""
+        await self.db.execute(
+            update(ProjectSandboxModel)
+            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .values(
+                failure_count=ProjectSandboxModel.failure_count + 1,
+                last_failure_at=datetime.utcnow(),
+                sandbox_state="failed",
+                state_checked_at=datetime.utcnow(),
+                updated_at=datetime.utcnow(),
+            )
+        )
+
+    async def reset_failure_count(self, sandbox_id: str) -> None:
+        """Reset failure counter after successful operation."""
+        await self.db.execute(
+            update(ProjectSandboxModel)
+            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .values(
+                failure_count=0,
+                last_failure_at=None,
+                updated_at=datetime.utcnow(),
+            )
+        )

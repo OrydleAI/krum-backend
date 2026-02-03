@@ -48,6 +48,15 @@ class ProjectSandboxModel(Base):
     last_accessed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=False), nullable=False, default=datetime.utcnow
     )
+    state_checked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=False), nullable=True
+    )
+    failure_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0
+    )
+    last_failure_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=False), nullable=True
+    )
     auto_stop_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
 
     # Relationships

@@ -5,6 +5,7 @@ Provides high-level operations for sandbox management including
 file system operations, command execution, and state management.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from threading import Lock
@@ -20,8 +21,20 @@ from app.infrastructure.daytona.client import get_daytona_client, DaytonaClient
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
+from app.repositories.daytona_repository import DaytonaRepository
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Constants for ensure_sandbox_running()
+# =============================================================================
+
+SANDBOX_STATE_CACHE_TTL = 30  # seconds - trust DB state for this long
+CIRCUIT_BREAKER_THRESHOLD = 3  # failures before tripping (simple counter, not rolling window)
+CIRCUIT_BREAKER_COOLDOWN = 600  # 10 minutes - after threshold, wait this long before retry
+SANDBOX_START_TIMEOUT = 300  # 5 minutes hard cap for sandbox start
+LOCK_TTL = 900  # 15 minutes for lock cleanup
 
 
 # =============================================================================
@@ -94,6 +107,44 @@ class _SandboxCache:
 _sandbox_cache = _SandboxCache(ttl_seconds=300)
 
 
+# =============================================================================
+# Per-Project Async Locks for ensure_sandbox_running()
+# =============================================================================
+
+_start_locks: Dict[int, asyncio.Lock] = {}
+_lock_metadata: Dict[int, datetime] = {}
+_locks_lock = asyncio.Lock()
+
+
+async def _get_start_lock(project_id: int) -> asyncio.Lock:
+    """
+    Get or create an async lock for a specific project.
+    
+    Includes TTL-based cleanup to prevent memory leaks.
+    """
+    async with _locks_lock:
+        # Cleanup old locks
+        now = datetime.utcnow()
+        to_remove = [
+            pid
+            for pid, last_used in _lock_metadata.items()
+            if (now - last_used).total_seconds() > LOCK_TTL
+            and pid in _start_locks
+            and not _start_locks[pid].locked()
+        ]
+        for pid in to_remove:
+            del _start_locks[pid]
+            del _lock_metadata[pid]
+            logger.debug(f"Cleaned up lock for project {pid}")
+
+        # Get or create lock
+        if project_id not in _start_locks:
+            _start_locks[project_id] = asyncio.Lock()
+
+        _lock_metadata[project_id] = now
+        return _start_locks[project_id]
+
+
 def get_sandbox_cache() -> _SandboxCache:
     """Get the global sandbox cache instance."""
     return _sandbox_cache
@@ -107,10 +158,11 @@ class SandboxService:
         self.project_repo = ProjectRepository(db)
         self.sandbox_repo = SandboxRepository(db)
         self._daytona: Optional[DaytonaClient] = None
+        self.daytona_repo = DaytonaRepository()
 
     @property
     def daytona(self) -> DaytonaClient:
-        """Lazy-load Daytona client."""
+        """Lazy-load Daytona client (for backwards compatibility)."""
         if self._daytona is None:
             self._daytona = get_daytona_client()
         return self._daytona
@@ -147,29 +199,51 @@ class SandboxService:
             return existing
 
         try:
-            # Create sandbox in Daytona with shorter timeout
-            sandbox = self.daytona.create_sandbox(
+            # Create sandbox in Daytona using async repository
+            sandbox = await self.daytona_repo.create_sandbox(
                 project_id=project_id,
                 resources=resources,
                 timeout=30,  # Reduced from 90s to fail faster
             )
 
-            # Create working directory in sandbox
+            # Create working directory in sandbox with async retry logic
             from app.core.config import get_settings
             settings = get_settings()
-            try:
-                # Try creating with sudo for absolute path under /home
-                result = sandbox.process.exec(f"sudo mkdir -p {settings.sandbox_work_dir} && sudo chown daytona:daytona {settings.sandbox_work_dir}")
-                logger.info(f"✅ Created working directory: {settings.sandbox_work_dir}")
-            except Exception as e:
+            max_retries = 3
+            retry_delay = 1
             
-                logger.info(f"Failed Khatam project (couldn't create {settings.sandbox_work_dir}: {e})")
+            for attempt in range(max_retries):
+                try:
+                    result = await self.daytona_repo.execute_command(
+                        sandbox,
+                        f"sudo mkdir -p {settings.sandbox_work_dir} && sudo chown daytona:daytona {settings.sandbox_work_dir}",
+                        timeout=10
+                    )
+                    if result["exit_code"] == 0:
+                        logger.info(f"✅ Created working directory: {settings.sandbox_work_dir}")
+                        break
+                    else:
+                        raise Exception(f"mkdir failed with exit code {result['exit_code']}: {result['result']}")
+                except Exception as e:
+                    if attempt < max_retries - 1:
+                        logger.warning(f"⚠️ Attempt {attempt + 1}/{max_retries} failed to create {settings.sandbox_work_dir}: {e}")
+                        await asyncio.sleep(retry_delay)  # Use asyncio.sleep, not time.sleep
+                    else:
+                        logger.error(f"❌ Failed to create working directory after {max_retries} attempts: {e}")
+                        # Delete the sandbox since directory creation failed
+                        try:
+                            await self.daytona_repo.delete_sandbox(sandbox)
+                            logger.info(f"Cleaned up sandbox {sandbox.id} due to directory creation failure")
+                        except:
+                            pass
+                        raise Exception(f"Failed to create working directory: {e}")
 
-            # Store sandbox metadata in database
+            # Store sandbox metadata in database (normalize state to 'running')
+            normalized_state = self._normalize_state(sandbox.state) if sandbox.state else "running"
             sandbox_record = await self.sandbox_repo.create(
                 project_id=project_id,
                 sandbox_id=sandbox.id,
-                sandbox_state=sandbox.state or "started",
+                sandbox_state=normalized_state,
                 resources=resources or {"cpu": 2, "memory": 4, "disk": 20},
             )
 
@@ -312,9 +386,213 @@ class SandboxService:
             _sandbox_cache.invalidate_all()
             logger.info("Invalidated all sandbox cache entries")
 
+    # =========================================================================
+    # Auto-Start: ensure_sandbox_running() - Core Method
+    # =========================================================================
+
+    async def ensure_sandbox_running(
+        self, project_id: int, user_id: int
+    ) -> ProjectSandboxModel:
+        """
+        Ensure sandbox is running, auto-starting if needed.
+        
+        Uses DB-cached state with 30s TTL to avoid unnecessary Daytona API calls.
+        Hot path (sandbox already running): 0 Daytona API calls.
+        
+        Note: Return value is the DB record BEFORE final state update (for performance).
+        If you need authoritative state, refetch after this call.
+        
+        Thread-safe with per-project async locks to prevent duplicate starts.
+        Includes circuit breaker to prevent retry loops on persistent failures.
+        
+        Args:
+            project_id: Project ID
+            user_id: User ID for ownership verification
+            
+        Returns:
+            ProjectSandboxModel (guaranteed to be in running state)
+            
+        Raises:
+            SandboxNotFoundError: If sandbox doesn't exist
+            SandboxUnhealthyError: If circuit breaker is tripped
+            TimeoutError: If sandbox doesn't start within timeout
+        """
+        # 1. Get DB record
+        sandbox_record = await self.get_sandbox(project_id, user_id)
+
+        # 2. Fast path: Trust recent DB state
+        if sandbox_record.sandbox_state == "running":
+            if sandbox_record.state_checked_at:
+                age = (
+                    datetime.utcnow() - sandbox_record.state_checked_at
+                ).total_seconds()
+                if age < SANDBOX_STATE_CACHE_TTL:
+                    logger.debug(
+                        f"✅ Cached state valid (age: {age:.1f}s) - 0 API calls"
+                    )
+                    return sandbox_record
+
+        # 3. Circuit breaker check
+        if await self._is_circuit_broken(sandbox_record):
+            from app.domain.projects.exceptions import SandboxUnhealthyError
+
+            raise SandboxUnhealthyError(
+                f"Sandbox failed to start {sandbox_record.failure_count} times. "
+                f"Please retry manually or contact support."
+            )
+
+        # 4. Slow path: Acquire lock and verify/start
+        lock = await _get_start_lock(project_id)
+        async with lock:
+            # 5. Double-check after acquiring lock
+            await self.db.refresh(sandbox_record)
+            if sandbox_record.sandbox_state == "running":
+                if sandbox_record.state_checked_at:
+                    age = (
+                        datetime.utcnow() - sandbox_record.state_checked_at
+                    ).total_seconds()
+                    if age < SANDBOX_STATE_CACHE_TTL:
+                        logger.debug("Lock acquired but another request already started it")
+                        return sandbox_record
+
+            # 6. Check actual Daytona state (non-blocking)
+            sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
+            current_state = self._normalize_state(sandbox.state)
+
+            if current_state == "running":
+                await self.sandbox_repo.update_state_cache(
+                    sandbox_record.sandbox_id, "running"
+                )
+                await self.db.commit()
+                return sandbox_record
+
+            if current_state == "starting":
+                logger.info(
+                    f"⏳ Sandbox {sandbox_record.sandbox_id} is starting, waiting..."
+                )
+                await self._wait_for_sandbox_ready(sandbox)
+                await self.sandbox_repo.update_state_cache(
+                    sandbox_record.sandbox_id, "running"
+                )
+                await self.sandbox_repo.reset_failure_count(
+                    sandbox_record.sandbox_id
+                )
+                await self.db.commit()
+                return sandbox_record
+
+            if current_state in ["stopped", "idle", "archived"]:
+                logger.info(
+                    f"🚀 Auto-starting sandbox {sandbox_record.sandbox_id} "
+                    f"(state: {current_state})"
+                )
+                try:
+                    await self.daytona_repo.start_sandbox(sandbox)
+                    await self.sandbox_repo.update_state_cache(
+                        sandbox_record.sandbox_id, "starting"
+                    )
+                    await self.db.commit()
+
+                    # Wait for it to become ready
+                    await self._wait_for_sandbox_ready(sandbox)
+                    await self.sandbox_repo.update_state_cache(
+                        sandbox_record.sandbox_id, "running"
+                    )
+                    await self.sandbox_repo.reset_failure_count(
+                        sandbox_record.sandbox_id
+                    )
+                    await self.db.commit()
+                    logger.info(f"✅ Sandbox {sandbox_record.sandbox_id} is now running")
+                    return sandbox_record
+                except Exception as e:
+                    logger.error(f"❌ Failed to start sandbox: {e}")
+                    await self.sandbox_repo.increment_failure_count(
+                        sandbox_record.sandbox_id
+                    )
+                    await self.db.commit()
+                    raise
+
+            # Unexpected state
+            raise Exception(
+                f"Unexpected sandbox state: {current_state} (raw: {sandbox.state})"
+            )
+
+    async def _wait_for_sandbox_ready(self, sandbox) -> None:
+        """
+        Wait for sandbox to reach 'running' state using Daytona SDK's built-in wait.
+        
+        Uses SDK's wait_for_sandbox_start() which is more reliable than custom polling.
+        """
+        try:
+            await self.daytona_repo.wait_for_sandbox_start(
+                sandbox, timeout=SANDBOX_START_TIMEOUT
+            )
+        except TimeoutError as e:
+            logger.error(f"Sandbox start timeout: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Sandbox start failed: {e}")
+            raise TimeoutError(f"Sandbox did not start: {e}")
+
+    async def _is_circuit_broken(
+        self, sandbox_record: ProjectSandboxModel
+    ) -> bool:
+        """Check if circuit breaker is tripped."""
+        if sandbox_record.failure_count < CIRCUIT_BREAKER_THRESHOLD:
+            return False
+
+        if not sandbox_record.last_failure_at:
+            return False
+
+        time_since_failure = (
+            datetime.utcnow() - sandbox_record.last_failure_at
+        ).total_seconds()
+
+        # Still in cooldown period
+        if time_since_failure < CIRCUIT_BREAKER_COOLDOWN:
+            logger.warning(
+                f"🔴 Circuit breaker active for sandbox {sandbox_record.sandbox_id} "
+                f"({sandbox_record.failure_count} failures)"
+            )
+            return True
+
+        # Cooldown expired, reset
+        logger.info(
+            f"🔄 Circuit breaker cooldown expired for sandbox {sandbox_record.sandbox_id}"
+        )
+        await self.sandbox_repo.reset_failure_count(sandbox_record.sandbox_id)
+        await self.db.commit()
+        return False
+
+    def _normalize_state(self, daytona_state: Optional[str]) -> str:
+        """
+        Normalize Daytona state to canonical DB state.
+        
+        Daytona uses: started, stopped, starting, etc.
+        We normalize to: running, stopped, starting, error
+        """
+        if not daytona_state:
+            return "unknown"
+
+        state = daytona_state.lower()
+
+        # Map Daytona states to canonical states
+        if state in ["started", "running"]:
+            return "running"
+        elif state in ["stopped", "idle", "archived"]:
+            return "stopped"
+        elif state == "starting":
+            return "starting"
+        elif state in ["error", "failed"]:
+            return "error"
+        else:
+            logger.warning(f"Unknown Daytona state: {daytona_state}")
+            return state
+
     async def start_sandbox(self, project_id: int, user_id: int) -> None:
         """
         Start a stopped sandbox.
+        
+        Handles concurrent start requests by checking current state.
         
         Args:
             project_id: Project ID
@@ -322,11 +600,24 @@ class SandboxService:
         """
         sandbox_record = await self.get_sandbox(project_id, user_id)
         
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
-        self.daytona.start_sandbox(sandbox)
-
-        await self.sandbox_repo.update_state(sandbox_record.sandbox_id, "started")
-        await self.db.commit()
+        # Check current state to avoid duplicate start requests
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
+        current_state = (sandbox.state or "").lower()
+        
+        # Skip if already running or starting
+        if current_state in ["running", "started", "starting"]:
+            logger.info(f"Sandbox {sandbox_record.sandbox_id} already {current_state}, skipping start")
+            return
+        
+        # Only start if stopped/idle/archived
+        if current_state in ["stopped", "idle", "archived"]:
+            logger.info(f"🚀 Starting sandbox {sandbox_record.sandbox_id} (current state: {current_state})")
+            await self.daytona_repo.start_sandbox(sandbox)
+            # Write 'running' not 'started' for cache consistency
+            await self.sandbox_repo.update_state(sandbox_record.sandbox_id, "running")
+            await self.db.commit()
+        else:
+            logger.warning(f"Unexpected sandbox state '{current_state}' for {sandbox_record.sandbox_id}")
 
     async def stop_sandbox(self, project_id: int, user_id: int) -> None:
         """
@@ -338,8 +629,8 @@ class SandboxService:
         """
         sandbox_record = await self.get_sandbox(project_id, user_id)
         
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
-        self.daytona.stop_sandbox(sandbox)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
+        await self.daytona_repo.stop_sandbox(sandbox)
 
         await self.sandbox_repo.update_state(sandbox_record.sandbox_id, "stopped")
         await self.db.commit()
@@ -357,8 +648,8 @@ class SandboxService:
         # Try to delete from Daytona
         daytona_deleted = False
         try:
-            sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
-            self.daytona.delete_sandbox(sandbox)
+            sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
+            await self.daytona_repo.delete_sandbox(sandbox)
             daytona_deleted = True
             logger.info(f"✅ Sandbox deleted from Daytona: {sandbox_record.sandbox_id}")
         except Exception as e:
@@ -392,6 +683,8 @@ class SandboxService:
         """
         List files in sandbox directory.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
@@ -400,8 +693,8 @@ class SandboxService:
         Returns:
             Dict with path, work_dir, and list of file info dictionaries
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         # Build full path using configured work directory
         from app.core.config import get_settings
@@ -409,7 +702,7 @@ class SandboxService:
         work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}".rstrip("/") if path else work_dir
 
-        files = sandbox.fs.list_files(full_path)
+        files = await self.daytona_repo.list_files(sandbox, full_path)
         
         return {
             "path": path,
@@ -432,6 +725,8 @@ class SandboxService:
         """
         Read file content from sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
@@ -440,13 +735,13 @@ class SandboxService:
         Returns:
             File content as string
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         from app.core.config import get_settings; settings = get_settings(); work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
-        content = sandbox.fs.download_file(full_path)
+        content = await self.daytona_repo.download_file(sandbox, full_path)
         return content.decode("utf-8")
 
     async def write_file(
@@ -455,21 +750,23 @@ class SandboxService:
         """
         Write content to file in sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
             path: File path (relative to workspace)
             content: Content to write
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         from app.core.config import get_settings
         settings = get_settings()
         work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
-        sandbox.fs.upload_file(content.encode("utf-8"), full_path)
+        await self.daytona_repo.upload_file(sandbox, content.encode("utf-8"), full_path)
 
     async def delete_file(
         self, project_id: int, user_id: int, path: str, recursive: bool = False
@@ -477,21 +774,23 @@ class SandboxService:
         """
         Delete file from sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
             path: File path (relative to workspace)
             recursive: Whether to delete directories recursively
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         from app.core.config import get_settings
         settings = get_settings()
         work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
-        sandbox.fs.delete_file(full_path, recursive=recursive)
+        await self.daytona_repo.delete_file(sandbox, full_path, recursive=recursive)
 
     async def create_folder(
         self, project_id: int, user_id: int, path: str, mode: str = "755"
@@ -499,21 +798,23 @@ class SandboxService:
         """
         Create folder in sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
             path: Folder path (relative to workspace)
             mode: Folder permissions (default: 755)
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         from app.core.config import get_settings
         settings = get_settings()
         work_dir = settings.sandbox_work_dir
         full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
 
-        sandbox.fs.create_folder(full_path, mode)
+        await self.daytona_repo.create_folder(sandbox, full_path, mode)
 
     # =========================================================================
     # Process Execution
@@ -530,6 +831,8 @@ class SandboxService:
         """
         Execute command in sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
@@ -540,8 +843,8 @@ class SandboxService:
         Returns:
             Dict with exit_code, result, and artifacts
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
         from app.core.config import get_settings
         settings = get_settings()
@@ -554,13 +857,9 @@ class SandboxService:
         else:
             exec_cwd = work_dir
 
-        response = sandbox.process.exec(command, cwd=exec_cwd, timeout=timeout)
-        
-        return {
-            "exit_code": response.exit_code,
-            "result": response.result,
-            "stdout": response.artifacts.stdout if response.artifacts else response.result,
-        }
+        return await self.daytona_repo.execute_command(
+            sandbox, command, cwd=exec_cwd, timeout=timeout
+        )
 
     async def run_code(
         self,
@@ -572,6 +871,8 @@ class SandboxService:
         """
         Execute code in sandbox.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
@@ -581,16 +882,10 @@ class SandboxService:
         Returns:
             Dict with exit_code, result, and artifacts
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
-        response = sandbox.process.code_run(code, timeout=timeout)
-        
-        return {
-            "exit_code": response.exit_code,
-            "result": response.result,
-            "stdout": response.artifacts.stdout if response.artifacts else response.result,
-        }
+        return await self.daytona_repo.run_code(sandbox, code, timeout=timeout)
 
     # =========================================================================
     # Sandbox Info
@@ -608,10 +903,13 @@ class SandboxService:
             Dict with sandbox details
         """
         sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
         
-        # Refresh sandbox data from API
-        sandbox.refresh_data()
+        # Refresh sandbox data from API (async)
+        await self.daytona_repo.refresh_sandbox_data(sandbox)
+        
+        # Get user home dir (async)
+        user_home_dir = await self.daytona_repo.get_user_home_dir(sandbox)
 
         return {
             "id": sandbox.id,
@@ -620,7 +918,7 @@ class SandboxService:
             "cpu": sandbox.cpu,
             "memory": sandbox.memory,
             "disk": sandbox.disk,
-            "user_home_dir": sandbox.get_user_home_dir(),
+            "user_home_dir": user_home_dir,
             "labels": sandbox.labels,
             "created_at": sandbox.created_at,
             "updated_at": sandbox.updated_at,
@@ -633,6 +931,8 @@ class SandboxService:
         """
         Get preview link for sandbox port.
         
+        Automatically ensures sandbox is running before operation.
+        
         Args:
             project_id: Project ID
             user_id: User ID
@@ -641,12 +941,7 @@ class SandboxService:
         Returns:
             Dict with url and token
         """
-        sandbox_record = await self.get_sandbox(project_id, user_id)
-        sandbox = self.daytona.get_sandbox(sandbox_record.sandbox_id)
+        sandbox_record = await self.ensure_sandbox_running(project_id, user_id)
+        sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
 
-        preview = sandbox.get_preview_link(port)
-        
-        return {
-            "url": preview.url,
-            "token": preview.token,
-        }
+        return await self.daytona_repo.get_preview_link(sandbox, port)

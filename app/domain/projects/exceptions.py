@@ -25,3 +25,9 @@ class SandboxNotFoundError(Exception):
     """Raised when a sandbox is not found."""
 
     pass
+
+
+class SandboxUnhealthyError(Exception):
+    """Raised when circuit breaker is tripped for a sandbox."""
+
+    pass
