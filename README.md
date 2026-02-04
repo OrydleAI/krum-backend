@@ -80,12 +80,12 @@ db/migrations/      # SQL migrations (dbmate)
 - `GET /api/v1/auth/me` - Get current user
 
 ### Projects
-- `GET /api/v1/projects` - List user projects
+- `GET /api/v1/projects?limit=8&offset=0` - List user projects (paginated)
 - `POST /api/v1/projects` - Create project
-- `DELETE /api/v1/projects/{id}` - Delete project
+- `DELETE /api/v1/projects/{id}` - Delete project (async background task for sandbox)
 
 ### Threads
-- `GET /api/v1/projects/{id}/threads` - List project threads
+- `GET /api/v1/projects/{id}/threads?limit=8&offset=0` - List project threads (paginated)
 - `POST /api/v1/projects/{id}/threads` - Create thread
 - `PUT /api/v1/projects/{id}/latest-thread` - Update latest thread
 

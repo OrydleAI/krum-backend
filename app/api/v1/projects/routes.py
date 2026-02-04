@@ -2,7 +2,7 @@
 Projects API routes.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -62,14 +62,20 @@ async def create_project(
 async def list_projects(
     current_user: CurrentUser,
     db: AsyncSession = Depends(get_db_session),
+    limit: int = Query(default=8, ge=1, le=100, description="Number of projects to return"),
+    offset: int = Query(default=0, ge=0, description="Number of projects to skip"),
 ) -> ProjectListResponse:
-    """List all projects for the current user."""
+    """List all projects for the current user with pagination."""
     project_service = ProjectService(db)
-    projects = await project_service.get_user_projects(current_user.id)
+    projects, total = await project_service.get_user_projects_paginated(
+        current_user.id, limit=limit, offset=offset, load_relations=True
+    )
     
     return ProjectListResponse(
         projects=[ProjectResponse.model_validate(p) for p in projects],
-        total=len(projects),
+        total=total,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -103,13 +109,14 @@ async def get_project(
 )
 async def delete_project(
     project_id: int,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     db: AsyncSession = Depends(get_db_session),
 ) -> None:
     """Delete a project (soft delete)."""
     try:
         project_service = ProjectService(db)
-        await project_service.delete_project(project_id, current_user.id)
+        await project_service.delete_project(project_id, current_user.id, background_tasks)
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -124,15 +131,21 @@ async def get_project_threads(
     project_id: int,
     current_user: CurrentUser,
     db: AsyncSession = Depends(get_db_session),
+    limit: int = Query(default=8, ge=1, le=100, description="Number of threads to return"),
+    offset: int = Query(default=0, ge=0, description="Number of threads to skip"),
 ) -> ThreadListResponse:
-    """Get all threads for a project."""
+    """Get all threads for a project with pagination."""
     try:
         thread_service = ThreadService(db)
-        threads = await thread_service.get_project_threads(project_id, current_user.id)
+        threads, total = await thread_service.get_project_threads_paginated(
+            project_id, current_user.id, limit=limit, offset=offset
+        )
         
         return ThreadListResponse(
             threads=[ThreadResponse.model_validate(t) for t in threads],
-            total=len(threads),
+            total=total,
+            limit=limit,
+            offset=offset,
         )
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

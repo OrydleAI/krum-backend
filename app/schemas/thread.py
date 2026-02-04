@@ -71,12 +71,16 @@ class ThreadListResponse(BaseModel):
 
     threads: list[ThreadResponse]
     total: int
+    limit: int = 8
+    offset: int = 0
 
     model_config = {
         "json_schema_extra": {
             "example": {
                 "threads": [],
                 "total": 0,
+                "limit": 8,
+                "offset": 0,
             }
         }
     }

@@ -73,22 +73,22 @@ class SyncToolsService:
         Get Daytona sandbox instance for project.
         
         Automatically ensures sandbox is running before returning.
+        Uses cached sandbox_id lookup to avoid DB hits on every tool call.
         """
-        # Get sandbox record from project
-        sandbox_record = await self._sandbox_service.sandbox_repo.get_by_project_id(project_id)
-        if not sandbox_record:
-            raise SandboxNotFoundError(f"No sandbox found for project {project_id}")
+        # Get sandbox_id from cache (or DB on miss) - FAST PATH
+        sandbox_id = await self._sandbox_service.get_sandbox_id_cached(project_id)
         
-        # Get project to extract user_id (no user check for tool access)
+        # Get project to extract user_id (still needs DB, but only once per session)
+        # TODO: Consider caching user_id as well if this becomes a bottleneck
         project = await self._sandbox_service.project_repo.get_by_id(project_id)
         if not project:
             raise SandboxNotFoundError(f"Project {project_id} not found")
         
-        # Ensure sandbox is running
+        # Ensure sandbox is running (uses its own cache with 30s TTL)
         await self._sandbox_service.ensure_sandbox_running(project_id, project.user_id)
         
-        # Return sandbox instance (non-blocking)
-        return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
+        # Return sandbox instance using cached sandbox_id
+        return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_id)
     
     # =========================================================================
     # File System Tools

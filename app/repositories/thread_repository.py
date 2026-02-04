@@ -5,7 +5,7 @@ Thread repository for data access operations.
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.db.models.project_thread import ProjectThreadModel
@@ -64,6 +64,40 @@ class ThreadRepository:
             .order_by(ProjectThreadModel.last_message_at.desc())
         )
         return list(result.scalars().all())
+
+    async def get_by_project_paginated(
+        self, project_id: int, limit: int = 8, offset: int = 0
+    ) -> tuple[list[ProjectThreadModel], int]:
+        """
+        Get paginated threads for a project, ordered by most recent.
+        
+        Args:
+            project_id: Project ID to filter by
+            limit: Maximum number of threads to return (default: 8)
+            offset: Number of threads to skip (default: 0)
+            
+        Returns:
+            Tuple of (threads list, total count)
+        """
+        # Get total count
+        count_result = await self.db.execute(
+            select(func.count())
+            .select_from(ProjectThreadModel)
+            .where(ProjectThreadModel.project_id == project_id)
+        )
+        total = count_result.scalar_one()
+        
+        # Get paginated results
+        result = await self.db.execute(
+            select(ProjectThreadModel)
+            .where(ProjectThreadModel.project_id == project_id)
+            .order_by(ProjectThreadModel.last_message_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        threads = list(result.scalars().all())
+        
+        return threads, total
 
     async def get_latest(self, project_id: int) -> Optional[ProjectThreadModel]:
         """Get the latest thread for a project."""

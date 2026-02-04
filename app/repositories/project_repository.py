@@ -5,7 +5,7 @@ Project repository for data access operations.
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -87,6 +87,52 @@ class ProjectRepository:
             .order_by(ProjectModel.updated_at.desc())
         )
         return list(result.scalars().all())
+
+    async def get_all_by_user_paginated(
+        self, user_id: int, limit: int = 8, offset: int = 0, load_relations: bool = False
+    ) -> tuple[list[ProjectModel], int]:
+        """
+        Get paginated active projects for a user, ordered by most recently updated.
+        
+        Args:
+            user_id: User ID to filter by
+            limit: Maximum number of projects to return (default: 8)
+            offset: Number of projects to skip (default: 0)
+            load_relations: If True, eager-load threads and sandbox (default: False for lightweight list)
+            
+        Returns:
+            Tuple of (projects list, total count)
+        """
+        # Get total count
+        count_result = await self.db.execute(
+            select(func.count())
+            .select_from(ProjectModel)
+            .where(ProjectModel.user_id == user_id)
+            .where(ProjectModel.status == "active")
+        )
+        total = count_result.scalar_one()
+        
+        # Build query with optional relation loading
+        query = (
+            select(ProjectModel)
+            .where(ProjectModel.user_id == user_id)
+            .where(ProjectModel.status == "active")
+        )
+        
+        # Only load relations if explicitly requested (e.g., for detail views)
+        # List views should use lightweight DTOs without relations
+        if load_relations:
+            query = query.options(
+                selectinload(ProjectModel.threads),
+                selectinload(ProjectModel.sandbox),
+            )
+        
+        query = query.order_by(ProjectModel.updated_at.desc()).limit(limit).offset(offset)
+        
+        result = await self.db.execute(query)
+        projects = list(result.scalars().all())
+        
+        return projects, total
 
     async def update(
         self, project_id: int, data: dict

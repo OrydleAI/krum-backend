@@ -108,12 +108,16 @@ class ProjectListResponse(BaseModel):
 
     projects: list[ProjectResponse]
     total: int
+    limit: int = 8
+    offset: int = 0
 
     model_config = {
         "json_schema_extra": {
             "example": {
                 "projects": [],
                 "total": 0,
+                "limit": 8,
+                "offset": 0,
             }
         }
     }

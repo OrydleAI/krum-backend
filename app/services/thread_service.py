@@ -70,6 +70,28 @@ class ThreadService:
 
         return await self.thread_repo.get_by_project(project_id)
 
+    async def get_project_threads_paginated(
+        self, project_id: int, user_id: int, limit: int = 8, offset: int = 0
+    ) -> tuple[list[ProjectThreadModel], int]:
+        """
+        Get paginated threads for a project.
+        
+        Args:
+            project_id: Project ID to filter by
+            user_id: User ID for ownership verification
+            limit: Maximum number of threads to return (default: 8)
+            offset: Number of threads to skip (default: 0)
+            
+        Returns:
+            Tuple of (threads list, total count)
+        """
+        # Verify project exists and user owns it
+        project = await self.project_repo.get_by_id(project_id, user_id)
+        if not project:
+            raise ProjectNotFoundError(f"Project {project_id} not found")
+
+        return await self.thread_repo.get_by_project_paginated(project_id, limit, offset)
+
     async def update_latest_thread(
         self, project_id: int, user_id: int, langgraph_thread_id: str
     ) -> None:
