@@ -9,7 +9,7 @@ Authentication is not required as LangGraph is a trusted backend service.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
@@ -26,6 +26,14 @@ from app.schemas.tool import (
     ToolInfo,
     TOOL_PARAMS,
     TOOL_DESCRIPTIONS,
+    # DeepAgents Phase 1 schemas
+    FileDownloadRequest,
+    FileDownloadResponse,
+    FileUploadRequest,
+    FileUploadResponse,
+    FileUploadItem,
+    ExecuteRequest,
+    ExecuteResponse,
 )
 from app.services.tools import SyncToolsService, get_sandbox_cache
 
@@ -74,9 +82,9 @@ async def list_tools():
 # =============================================================================
 
 @router.post(
-    "/{project_id}/execute",
+    "/{project_id}/tool/execute",
     response_model=ToolResponse,
-    summary="Execute a tool",
+    summary="Execute a tool by name",
 )
 async def execute_tool(
     project_id: int,
@@ -313,6 +321,95 @@ async def command_execute(
         return ToolResponse(**result)
     except SandboxNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# =============================================================================
+# DeepAgents Integration Endpoints (Phase 1)
+# =============================================================================
+
+@router.post(
+    "/{project_id}/files/download",
+    response_model=List[FileDownloadResponse],
+    summary="Batch download files",
+)
+async def batch_download_files(
+    project_id: int,
+    request: FileDownloadRequest,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """
+    Batch download files from sandbox.
+    
+    Returns base64-encoded file content for JSON transport.
+    This endpoint is for FUTURE middleware support (SummarizationMiddleware).
+    Currently, all file operations go through execute() via BaseSandbox methods.
+    """
+    try:
+        results = await service.download_files(project_id=project_id, paths=request.paths)
+        return [FileDownloadResponse(**r) for r in results]
+    except Exception as e:
+        logger.exception(f"Batch download failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Batch download failed: {str(e)}",
+        )
+
+
+@router.post(
+    "/{project_id}/files/upload",
+    response_model=List[FileUploadResponse],
+    summary="Batch upload files",
+)
+async def batch_upload_files(
+    project_id: int,
+    request: FileUploadRequest,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """
+    Batch upload files to sandbox.
+    
+    Expects base64-encoded file content in JSON request.
+    This endpoint is for FUTURE middleware support (SkillsMiddleware, MemoryMiddleware).
+    Currently, all file operations go through execute() via BaseSandbox methods.
+    """
+    try:
+        file_items = [{"path": f.path, "content": f.content} for f in request.files]
+        results = await service.upload_files(project_id=project_id, files=file_items)
+        return [FileUploadResponse(**r) for r in results]
+    except Exception as e:
+        logger.exception(f"Batch upload failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Batch upload failed: {str(e)}",
+        )
+
+
+@router.post(
+    "/{project_id}/execute",
+    response_model=ExecuteResponse,
+    summary="Execute shell command",
+)
+async def execute_command(
+    project_id: int,
+    request: ExecuteRequest,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """
+    Execute shell command in sandbox (DeepAgents-compatible).
+    
+    This is the PRIMARY endpoint used by KrumDaytonaBackend.execute().
+    All file operations from BaseSandbox methods (read, write, edit, ls, grep, glob)
+    route through this endpoint.
+    """
+    try:
+        result = await service.execute(project_id=project_id, command=request.command)
+        return ExecuteResponse(**result)
+    except Exception as e:
+        logger.exception(f"Execute failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Execute failed: {str(e)}",
+        )
 
 
 # =============================================================================
