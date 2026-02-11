@@ -15,6 +15,10 @@ Flow:
 3. DaytonaClient.get_sandbox() → Daytona SDK sandbox instance
 4. Execute tool operation on sandbox
 5. Return standardized {success, error, data} response
+
+NOTE: Service methods remain async to integrate with FastAPI async ecosystem.
+DeepAgents Phase 1 methods (download_files, upload_files, execute) use sync
+Daytona SDK calls wrapped in asyncio.to_thread for non-blocking operation.
 """
 
 import logging
@@ -91,7 +95,7 @@ class SyncToolsService:
         return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_id)
     
     # =========================================================================
-    # File System Tools
+    # Legacy direct tool methods
     # =========================================================================
     
     async def file_read(self, project_id: int, path: str) -> Dict[str, Any]:
@@ -433,7 +437,7 @@ class SyncToolsService:
         timeout: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Execute shell command in sandbox.
+        Execute shell command in sandbox (legacy per-tool route).
         
         Args:
             project_id: Project ID
@@ -444,6 +448,10 @@ class SyncToolsService:
             
         Returns:
             Tool response with stdout, stderr, exit_code
+
+        Note:
+            Not used by current deepagents flow. Kept for legacy route
+            compatibility (`POST /api/v1/tools/{project_id}/command`).
         """
         try:
             sandbox = await self._get_sandbox(project_id)
@@ -476,6 +484,216 @@ class SyncToolsService:
         except Exception as e:
             logger.error(f"[command_execute] Error executing '{command}': {e}")
             return tool_response(False, error=f"Failed to execute command: {str(e)}")
+
+    # =========================================================================
+    # DeepAgents Integration Methods (Phase 1)
+    # =========================================================================
+    
+    async def download_files(
+        self,
+        project_id: int,
+        paths: List[str],
+    ) -> List[Dict[str, Any]]:
+        """
+        Batch download files using Daytona's native batch API.
+        
+        Returns base64-encoded content for JSON transport.
+        For future middleware support (SummarizationMiddleware).
+        
+        Args:
+            project_id: Project ID
+            paths: List of file paths to download
+            
+        Returns:
+            List of FileDownloadResponse dicts
+        """
+        import asyncio
+        import base64
+        from daytona import FileDownloadRequest
+        
+        try:
+            sandbox = await self._get_sandbox(project_id)
+            work_dir = _get_work_dir()
+            
+            # Convert relative paths to absolute and create mapping
+            full_paths = [
+                f"{work_dir}/{p}" if not p.startswith("/") else p
+                for p in paths
+            ]
+            # Map absolute paths back to original requested paths
+            path_mapping = {full: orig for full, orig in zip(full_paths, paths)}
+            
+            def _batch_download():
+                """Sync wrapper for Daytona batch download."""
+                # Use Daytona's native batch download API
+                download_requests = [
+                    FileDownloadRequest(source=path) for path in full_paths
+                ]
+                return sandbox.fs.download_files(download_requests)
+            
+            # Execute batch download in thread to avoid blocking
+            daytona_responses = await asyncio.to_thread(_batch_download)
+            
+            # Convert to our response format with base64 encoding
+            # Map resp.source (absolute) back to original requested path
+            results = []
+            for resp in daytona_responses:
+                # Get original requested path
+                original_path = path_mapping.get(resp.source, resp.source)
+                
+                if resp.result is not None:  # Handle empty files correctly
+                    b64_content = base64.b64encode(resp.result).decode("utf-8")
+                    results.append({
+                        "path": original_path,
+                        "content": b64_content,
+                        "error": None,
+                    })
+                    logger.info(f"[download_files] Downloaded {original_path} ({len(resp.result)} bytes)")
+                else:
+                    results.append({
+                        "path": original_path,
+                        "content": None,
+                        "error": "Download failed",
+                    })
+                    logger.error(f"[download_files] Failed to download {original_path}")
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"[download_files] Batch download error: {e}")
+            return [
+                {"path": p, "content": None, "error": str(e)}
+                for p in paths
+            ]
+    
+    async def upload_files(
+        self,
+        project_id: int,
+        files: List[Dict[str, str]],
+    ) -> List[Dict[str, Any]]:
+        """
+        Batch upload files using Daytona's native batch API.
+        
+        Expects base64-encoded content from JSON request, decodes to bytes for Daytona.
+        For future middleware support (SkillsMiddleware, MemoryMiddleware).
+        
+        Args:
+            project_id: Project ID
+            files: List of dicts with 'path' and 'content' (base64-encoded)
+            
+        Returns:
+            List of FileUploadResponse dicts
+        """
+        import asyncio
+        import base64
+        import binascii
+        from daytona import FileUpload
+        
+        try:
+            sandbox = await self._get_sandbox(project_id)
+            work_dir = _get_work_dir()
+            
+            # Validate and decode all base64 content first
+            decoded_files: List[tuple] = []
+            results: List[Dict[str, Any]] = []
+            
+            for file_item in files:
+                path = file_item["path"]
+                full_path = f"{work_dir}/{path}" if not path.startswith("/") else path
+                
+                try:
+                    # Validate base64 encoding
+                    content_bytes = base64.b64decode(file_item["content"], validate=True)
+                    decoded_files.append((full_path, content_bytes, path))
+                    results.append({"path": path, "error": None})
+                except (binascii.Error, ValueError) as e:
+                    logger.error(f"[upload_files] Invalid base64 for {path}: {e}")
+                    results.append({
+                        "path": path,
+                        "error": f"Invalid base64 encoding: {str(e)}",
+                    })
+            
+            def _batch_upload():
+                """Sync wrapper for Daytona batch upload."""
+                # Use Daytona's native batch upload API
+                upload_requests = [
+                    FileUpload(source=content, destination=full_path)
+                    for full_path, content, _ in decoded_files
+                ]
+                sandbox.fs.upload_files(upload_requests)
+            
+            # Execute batch upload in thread if we have valid files
+            if decoded_files:
+                await asyncio.to_thread(_batch_upload)
+                logger.info(f"[upload_files] Uploaded {len(decoded_files)} files")
+            
+            return results
+            
+        except Exception as e:
+            logger.error(f"[upload_files] Batch upload error: {e}")
+            return [
+                {"path": f["path"], "error": str(e)}
+                for f in files
+            ]
+    
+    async def execute(
+        self,
+        project_id: int,
+        command: str,
+    ) -> Dict[str, Any]:
+        """
+        Execute shell command in sandbox (DeepAgents-compatible).
+        
+        This is the PRIMARY method used by KrumDaytonaBackend.execute().
+        All file operations from BaseSandbox (read, write, edit, ls, grep, glob)
+        route through this endpoint.
+        
+        Args:
+            project_id: Project ID
+            command: Shell command to execute
+            
+        Returns:
+            ExecuteResponse dict with output, exit_code, truncated
+        """
+        import asyncio
+        
+        try:
+            sandbox = await self._get_sandbox(project_id)
+            work_dir = _get_work_dir()
+            
+            def _execute_sync():
+                """Sync wrapper for Daytona process.exec."""
+                # Execute with working directory set directly
+                result = sandbox.process.exec(
+                    command, 
+                    cwd=work_dir,
+                    timeout=30 * 60
+                )
+                return result
+            
+            # Execute in thread to avoid blocking (Daytona SDK is sync)
+            result = await asyncio.to_thread(_execute_sync)
+            
+            # Daytona combines stdout/stderr in result.result
+            # Per deepagents_cli/integrations/daytona.py line 59
+            output = result.result
+            exit_code = result.exit_code
+            
+            logger.info(f"[execute] Command exited with code {exit_code}")
+            
+            return {
+                "output": output,
+                "exit_code": exit_code,
+                "truncated": False,
+            }
+            
+        except Exception as e:
+            logger.error(f"[execute] Error executing '{command}': {e}")
+            return {
+                "output": f"Error: {str(e)}",
+                "exit_code": 1,
+                "truncated": False,
+            }
 
 
 # Tool registry mapping tool names to method references

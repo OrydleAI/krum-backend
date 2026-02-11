@@ -89,15 +89,12 @@ The tools are designed to be called from LangGraph agents. The `project_id` is p
 3. Executing the tool operation
 4. Returning standardized response
 
-### Example API Call
+### Current DeepAgents API Call (Primary)
 
 ```
 POST /api/v1/tools/{project_id}/execute
 {
-    "tool_name": "file_read",
-    "parameters": {
-        "path": "src/main.py"
-    }
+    "command": "ls -la /"
 }
 ```
 
@@ -105,13 +102,20 @@ POST /api/v1/tools/{project_id}/execute
 
 ```json
 {
-    "success": true,
-    "error": null,
-    "data": {
-        "content": "print('Hello, World!')"
-    }
+    "output": "total 8\ndrwxr-xr-x 2 root root 4096 Jan  1 00:00 .",
+    "exit_code": 0,
+    "truncated": false
 }
 ```
+
+### Legacy API Calls (Not used by current deepagents flow)
+
+- `GET /api/v1/tools/`
+- `POST /api/v1/tools/{project_id}/tool/execute`
+- Per-tool endpoints under:
+  - `/api/v1/tools/{project_id}/file/*`
+  - `/api/v1/tools/{project_id}/directory`
+  - `/api/v1/tools/{project_id}/command`
 
 ## Adding New Tools
 
