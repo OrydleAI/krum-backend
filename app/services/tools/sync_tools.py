@@ -95,7 +95,7 @@ class SyncToolsService:
         return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_id)
     
     # =========================================================================
-    # File System Tools
+    # Legacy direct tool methods
     # =========================================================================
     
     async def file_read(self, project_id: int, path: str) -> Dict[str, Any]:
@@ -437,7 +437,7 @@ class SyncToolsService:
         timeout: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Execute shell command in sandbox.
+        Execute shell command in sandbox (legacy per-tool route).
         
         Args:
             project_id: Project ID
@@ -448,6 +448,10 @@ class SyncToolsService:
             
         Returns:
             Tool response with stdout, stderr, exit_code
+
+        Note:
+            Not used by current deepagents flow. Kept for legacy route
+            compatibility (`POST /api/v1/tools/{project_id}/command`).
         """
         try:
             sandbox = await self._get_sandbox(project_id)

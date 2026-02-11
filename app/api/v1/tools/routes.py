@@ -6,6 +6,11 @@ The project_id is used to lookup the sandbox_id from cache/DB.
 
 NOTE: These endpoints are for INTERNAL use by LangGraph agents only.
 Authentication is not required as LangGraph is a trusted backend service.
+
+Route status for current deepagents implementation:
+- Active: POST /{project_id}/execute
+- Active (optional middleware path): POST /{project_id}/files/download, POST /{project_id}/files/upload
+- Legacy (not used by current deepagents flow): tool discovery, generic tool execute, and per-tool endpoints
 """
 
 import logging
@@ -41,10 +46,28 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+LEGACY_DEEPAGENTS_NOTE = (
+    "Not used by current deepagents implementation; kept for backward compatibility."
+)
+
 
 def get_tools_service(db: DBSessionDep) -> SyncToolsService:
     """Dependency to get tools service."""
     return SyncToolsService(db)
+
+
+def _log_legacy_route(route_name: str, project_id: Optional[int] = None) -> None:
+    """Emit a warning when a legacy tools route is used."""
+    if project_id is None:
+        logger.warning("Legacy tools route called: %s. %s", route_name, LEGACY_DEEPAGENTS_NOTE)
+        return
+
+    logger.warning(
+        "Legacy tools route called: %s (project_id=%s). %s",
+        route_name,
+        project_id,
+        LEGACY_DEEPAGENTS_NOTE,
+    )
 
 
 # =============================================================================
@@ -54,7 +77,8 @@ def get_tools_service(db: DBSessionDep) -> SyncToolsService:
 @router.get(
     "/",
     response_model=ToolListResponse,
-    summary="List available tools",
+    summary="[Legacy] List available tools",
+    deprecated=True,
 )
 async def list_tools():
     """
@@ -62,7 +86,10 @@ async def list_tools():
     
     This endpoint helps AI agents discover what tools are available
     and how to use them.
+
+    NOTE: This route is not used by current deepagents implementation.
     """
+    _log_legacy_route("GET /api/v1/tools/")
     tools = []
     for tool_name, description in TOOL_DESCRIPTIONS.items():
         param_class = TOOL_PARAMS.get(tool_name)
@@ -84,7 +111,8 @@ async def list_tools():
 @router.post(
     "/{project_id}/tool/execute",
     response_model=ToolResponse,
-    summary="Execute a tool by name",
+    summary="[Legacy] Execute a tool by name",
+    deprecated=True,
 )
 async def execute_tool(
     project_id: int,
@@ -107,7 +135,10 @@ async def execute_tool(
     - `directory_list`: List directory contents
     - `directory_create`: Create directory
     - `command_execute`: Execute shell command
+
+    NOTE: This route is not used by current deepagents implementation.
     """
+    _log_legacy_route("POST /api/v1/tools/{project_id}/tool/execute", project_id)
     tool_name = request.tool_name
     params = request.parameters
     
@@ -164,20 +195,22 @@ async def execute_tool(
 
 
 # =============================================================================
-# Individual Tool Endpoints (Alternative to generic execute)
+# Legacy Endpoints (Not Used by Current DeepAgents Flow)
 # =============================================================================
 
 @router.post(
     "/{project_id}/file/read",
     response_model=ToolResponse,
-    summary="Read file content",
+    summary="[Legacy] Read file content",
+    deprecated=True,
 )
 async def file_read(
     project_id: int,
     path: str,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Read file content from sandbox."""
+    """Read file content from sandbox (legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/file/read", project_id)
     try:
         result = await service.file_read(project_id=project_id, path=path)
         return ToolResponse(**result)
@@ -188,7 +221,8 @@ async def file_read(
 @router.post(
     "/{project_id}/file/write",
     response_model=ToolResponse,
-    summary="Write file content",
+    summary="[Legacy] Write file content",
+    deprecated=True,
 )
 async def file_write(
     project_id: int,
@@ -196,7 +230,8 @@ async def file_write(
     content: str,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Write content to file in sandbox."""
+    """Write content to file in sandbox (legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/file/write", project_id)
     try:
         result = await service.file_write(project_id=project_id, path=path, content=content)
         return ToolResponse(**result)
@@ -207,7 +242,8 @@ async def file_write(
 @router.delete(
     "/{project_id}/file",
     response_model=ToolResponse,
-    summary="Delete file",
+    summary="[Legacy] Delete file",
+    deprecated=True,
 )
 async def file_delete(
     project_id: int,
@@ -215,7 +251,8 @@ async def file_delete(
     recursive: bool = False,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Delete file from sandbox."""
+    """Delete file from sandbox (legacy route)."""
+    _log_legacy_route("DELETE /api/v1/tools/{project_id}/file", project_id)
     try:
         result = await service.file_delete(project_id=project_id, path=path, recursive=recursive)
         return ToolResponse(**result)
@@ -226,7 +263,8 @@ async def file_delete(
 @router.post(
     "/{project_id}/file/search",
     response_model=ToolResponse,
-    summary="Search file contents",
+    summary="[Legacy] Search file contents",
+    deprecated=True,
 )
 async def file_search_content(
     project_id: int,
@@ -234,7 +272,8 @@ async def file_search_content(
     pattern: str,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Search file contents (grep-like)."""
+    """Search file contents (grep-like, legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/file/search", project_id)
     try:
         result = await service.file_search_content(project_id=project_id, path=path, pattern=pattern)
         return ToolResponse(**result)
@@ -245,7 +284,8 @@ async def file_search_content(
 @router.post(
     "/{project_id}/file/find",
     response_model=ToolResponse,
-    summary="Find files by pattern",
+    summary="[Legacy] Find files by pattern",
+    deprecated=True,
 )
 async def file_find(
     project_id: int,
@@ -253,7 +293,8 @@ async def file_find(
     pattern: str,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Find files by glob pattern."""
+    """Find files by glob pattern (legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/file/find", project_id)
     try:
         result = await service.file_find(project_id=project_id, path=path, pattern=pattern)
         return ToolResponse(**result)
@@ -264,14 +305,16 @@ async def file_find(
 @router.get(
     "/{project_id}/directory",
     response_model=ToolResponse,
-    summary="List directory contents",
+    summary="[Legacy] List directory contents",
+    deprecated=True,
 )
 async def directory_list(
     project_id: int,
     path: str = "",
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """List directory contents."""
+    """List directory contents (legacy route)."""
+    _log_legacy_route("GET /api/v1/tools/{project_id}/directory", project_id)
     try:
         result = await service.directory_list(project_id=project_id, path=path)
         return ToolResponse(**result)
@@ -282,7 +325,8 @@ async def directory_list(
 @router.post(
     "/{project_id}/directory",
     response_model=ToolResponse,
-    summary="Create directory",
+    summary="[Legacy] Create directory",
+    deprecated=True,
 )
 async def directory_create(
     project_id: int,
@@ -290,7 +334,8 @@ async def directory_create(
     mode: str = "755",
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Create directory in sandbox."""
+    """Create directory in sandbox (legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/directory", project_id)
     try:
         result = await service.directory_create(project_id=project_id, path=path, mode=mode)
         return ToolResponse(**result)
@@ -301,7 +346,8 @@ async def directory_create(
 @router.post(
     "/{project_id}/command",
     response_model=ToolResponse,
-    summary="Execute command",
+    summary="[Legacy] Execute command",
+    deprecated=True,
 )
 async def command_execute(
     project_id: int,
@@ -310,7 +356,8 @@ async def command_execute(
     timeout: Optional[int] = None,
     service: SyncToolsService = Depends(get_tools_service),
 ):
-    """Execute shell command in sandbox."""
+    """Execute shell command in sandbox (legacy route)."""
+    _log_legacy_route("POST /api/v1/tools/{project_id}/command", project_id)
     try:
         result = await service.command_execute(
             project_id=project_id,
@@ -418,17 +465,17 @@ async def execute_command(
 
 @router.get(
     "/cache/stats",
-    summary="Get cache statistics",
+    summary="Get cache statistics (operational utility, not used by current deepagents flow)",
 )
 async def get_cache_stats():
-    """Get sandbox cache statistics."""
+    """Get sandbox cache statistics for diagnostics/operations."""
     cache = get_sandbox_cache()
     return cache.get_stats()
 
 
 @router.post(
     "/cache/invalidate/{project_id}",
-    summary="Invalidate cache for project",
+    summary="Invalidate cache for project (operational utility, not used by current deepagents flow)",
 )
 async def invalidate_cache(project_id: int):
     """Invalidate sandbox cache for a specific project."""
