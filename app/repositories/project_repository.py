@@ -3,7 +3,7 @@ Project repository for data access operations.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -148,6 +148,38 @@ class ProjectRepository:
         await self.db.commit()
         
         return await self.get_by_id(project_id)
+
+    async def update_arch_canvas_with_version(
+        self,
+        project_id: int,
+        user_id: int,
+        arch_canvas_data: dict[str, Any],
+        base_version: int,
+    ) -> Optional[ProjectModel]:
+        """Update arch canvas only when the current version matches base_version."""
+        result = await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .where(ProjectModel.user_id == user_id)
+            .where(ProjectModel.arch_canvas_version == base_version)
+            .values(
+                arch_canvas_data=arch_canvas_data,
+                arch_canvas_version=ProjectModel.arch_canvas_version + 1,
+                updated_at=datetime.utcnow(),
+            )
+            .returning(ProjectModel.id)
+        )
+        updated_project_id = result.scalar_one_or_none()
+        if updated_project_id is None:
+            return None
+
+        refreshed_result = await self.db.execute(
+            select(ProjectModel)
+            .where(ProjectModel.id == updated_project_id)
+            .where(ProjectModel.user_id == user_id)
+            .execution_options(populate_existing=True)
+        )
+        return refreshed_result.scalar_one_or_none()
 
     async def soft_delete(self, project_id: int) -> bool:
         """Soft delete a project by setting status to 'deleted'."""

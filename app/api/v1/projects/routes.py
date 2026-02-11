@@ -2,16 +2,24 @@
 Projects API routes.
 """
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
 from app.domain.projects.exceptions import (
+    ArchVersionConflictError,
     ProjectAccessDeniedError,
     ProjectNotFoundError,
     ThreadNotFoundError,
 )
+from app.infrastructure.db.models.project import ProjectModel
 from app.infrastructure.db.session import get_db_session
+from app.schemas.arch import (
+    ArchCanvasResponse,
+    ArchCanvasUpdateRequest,
+    ArchVersionConflictResponse,
+)
 from app.schemas.project import ProjectCreate, ProjectListResponse, ProjectResponse
 from app.schemas.thread import (
     ThreadCreate,
@@ -19,10 +27,27 @@ from app.schemas.thread import (
     ThreadResponse,
     UpdateLatestThreadRequest,
 )
+from app.services.arch_service import ArchService
+from app.services.arch_normalization import normalize_arch_canvas_data
 from app.services.project_service import ProjectService
 from app.services.thread_service import ThreadService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+
+
+def _arch_etag(project_id: int, version: int) -> str:
+    """Build weak ETag for arch canvas responses."""
+    return f'W/"arch-{project_id}-{version}"'
+
+
+def _build_arch_response(project: ProjectModel) -> ArchCanvasResponse:
+    """Map project model fields to arch canvas response schema."""
+    return ArchCanvasResponse(
+        project_id=project.id,
+        arch_canvas_data=normalize_arch_canvas_data(project.arch_canvas_data),
+        arch_canvas_version=project.arch_canvas_version,
+        updated_at=project.updated_at,
+    )
 
 
 @router.post(
@@ -99,6 +124,77 @@ async def get_project(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ProjectAccessDeniedError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@router.get(
+    "/{project_id}/arch",
+    response_model=ArchCanvasResponse,
+    summary="Get project arch canvas",
+    description="Get project-level arch canvas payload and optimistic concurrency version.",
+)
+async def get_project_arch(
+    project_id: int,
+    response: Response,
+    current_user: CurrentUser,
+    db: AsyncSession = Depends(get_db_session),
+) -> ArchCanvasResponse:
+    """Get arch canvas payload/version for a project."""
+    try:
+        arch_service = ArchService(db)
+        project = await arch_service.get_arch_canvas(project_id, current_user.id)
+        response.headers["ETag"] = _arch_etag(project.id, project.arch_canvas_version)
+        return _build_arch_response(project)
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.put(
+    "/{project_id}/arch",
+    response_model=ArchCanvasResponse,
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": ArchVersionConflictResponse,
+            "description": "Version conflict. Request base_version is stale.",
+        }
+    },
+    summary="Update project arch canvas",
+    description="Update project-level arch canvas using optimistic version precondition.",
+)
+async def update_project_arch(
+    project_id: int,
+    request_data: ArchCanvasUpdateRequest,
+    response: Response,
+    current_user: CurrentUser,
+    db: AsyncSession = Depends(get_db_session),
+) -> ArchCanvasResponse | JSONResponse:
+    """Update arch canvas with base_version precondition."""
+    try:
+        arch_service = ArchService(db)
+        project = await arch_service.update_arch_canvas(
+            project_id=project_id,
+            user_id=current_user.id,
+            arch_canvas_data=request_data.arch_canvas_data,
+            base_version=request_data.base_version,
+        )
+        response.headers["ETag"] = _arch_etag(project.id, project.arch_canvas_version)
+        return _build_arch_response(project)
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ArchVersionConflictError as e:
+        conflict_response = ArchVersionConflictResponse(
+            message=(
+                "Arch canvas update rejected because base_version is stale. "
+                "Reload latest state and retry once."
+            ),
+            project_id=e.project_id,
+            current_version=e.current_version,
+            current_data=normalize_arch_canvas_data(e.current_data),
+            updated_at=e.updated_at,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=conflict_response.model_dump(mode="json"),
+        )
 
 
 @router.delete(

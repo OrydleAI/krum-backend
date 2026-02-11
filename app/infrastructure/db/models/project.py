@@ -3,12 +3,27 @@ Project model for user projects.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.infrastructure.db.base import Base
+
+
+def _default_arch_canvas_data() -> dict[str, Any]:
+    return {
+        "nodes": [],
+        "connections": {},
+        "stickyNotes": [],
+        "meta": {
+            "canvas": {
+                "zoom": 1,
+                "pan": {"x": 0, "y": 0},
+            }
+        },
+    }
 
 
 class ProjectModel(Base):
@@ -34,6 +49,12 @@ class ProjectModel(Base):
     latest_thread_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     langgraph_thread_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     sandbox_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    arch_canvas_data: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=_default_arch_canvas_data
+    )
+    arch_canvas_version: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False
+    )
 
     # Relationships
     user = relationship("UserModel", back_populates="projects")
