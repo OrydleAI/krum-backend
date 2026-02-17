@@ -1,0 +1,351 @@
+"""
+Arch canvas payload normalization utilities.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+DEFAULT_ZOOM = 1
+DEFAULT_PAN_X = 0
+DEFAULT_PAN_Y = 0
+
+
+def default_arch_canvas_data() -> dict[str, Any]:
+    """Return canonical default arch canvas payload."""
+    return {
+        "nodes": [],
+        "connections": {},
+        "stickyNotes": [],
+        "meta": {
+            "canvas": {
+                "zoom": DEFAULT_ZOOM,
+                "pan": {"x": DEFAULT_PAN_X, "y": DEFAULT_PAN_Y},
+            }
+        },
+    }
+
+
+def _is_dict(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+def _to_number(value: Any, fallback: float | int) -> float | int:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    return fallback
+
+
+def _normalize_position(value: Any) -> dict[str, float | int]:
+    if not _is_dict(value):
+        return {"x": DEFAULT_PAN_X, "y": DEFAULT_PAN_Y}
+    return {
+        "x": _to_number(value.get("x"), DEFAULT_PAN_X),
+        "y": _to_number(value.get("y"), DEFAULT_PAN_Y),
+    }
+
+
+def _normalize_node(raw: Any) -> dict[str, Any] | None:
+    if not _is_dict(raw):
+        return None
+
+    node_id = raw.get("id")
+    if not isinstance(node_id, str) or not node_id:
+        return None
+
+    raw_data = raw.get("data")
+    data: dict[str, Any] = dict(raw_data) if _is_dict(raw_data) else {}
+    if not isinstance(data.get("label"), str):
+        data["label"] = node_id
+
+    node: dict[str, Any] = {
+        "id": node_id,
+        "type": raw.get("type") if isinstance(raw.get("type"), str) else "default",
+        "position": _normalize_position(raw.get("position")),
+        "data": data,
+    }
+
+    if raw.get("parentId") is None or isinstance(raw.get("parentId"), str):
+        if "parentId" in raw:
+            node["parentId"] = raw.get("parentId")
+    if isinstance(raw.get("collapsed"), bool):
+        node["collapsed"] = raw["collapsed"]
+    if isinstance(raw.get("visible"), bool):
+        node["visible"] = raw["visible"]
+    if "style" in raw:
+        node["style"] = raw["style"]
+
+    return node
+
+
+def _normalize_sticky_note(raw: Any) -> dict[str, Any] | None:
+    if not _is_dict(raw):
+        return None
+
+    note_id = raw.get("id")
+    if not isinstance(note_id, str) or not note_id:
+        return None
+
+    note: dict[str, Any] = {
+        "id": note_id,
+        "position": _normalize_position(raw.get("position")),
+        "text": raw.get("text") if isinstance(raw.get("text"), str) else "",
+    }
+
+    if isinstance(raw.get("color"), str):
+        note["color"] = raw["color"]
+    if isinstance(raw.get("width"), (int, float)) and not isinstance(raw.get("width"), bool):
+        note["width"] = raw["width"]
+    if isinstance(raw.get("height"), (int, float)) and not isinstance(raw.get("height"), bool):
+        note["height"] = raw["height"]
+
+    return note
+
+
+def _normalize_connection_entry(
+    raw: Any, default_type: str, index: int
+) -> dict[str, Any] | None:
+    if not _is_dict(raw):
+        return None
+
+    dest = raw.get("dest-node")
+    if not isinstance(dest, str) or not dest:
+        return None
+
+    edge_type = raw.get("type") if raw.get("type") in {"LR", "TB"} else default_type
+    entry: dict[str, Any] = {
+        "dest-node": dest,
+        "type": edge_type,
+        "index": raw.get("index")
+        if isinstance(raw.get("index"), (int, float)) and raw.get("index") >= 0
+        else index,
+    }
+
+    if isinstance(raw.get("sourceHandle"), str) and raw.get("sourceHandle"):
+        entry["sourceHandle"] = raw["sourceHandle"]
+    if isinstance(raw.get("targetHandle"), str) and raw.get("targetHandle"):
+        entry["targetHandle"] = raw["targetHandle"]
+
+    return entry
+
+
+def _normalize_connections(raw: Any) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    if not _is_dict(raw):
+        return {}
+
+    normalized: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for source_id, bucket in raw.items():
+        if not isinstance(source_id, str) or not _is_dict(bucket):
+            continue
+
+        normalized_bucket: dict[str, list[dict[str, Any]]] = {}
+        for edge_type in ("LR", "TB"):
+            edges = bucket.get(edge_type)
+            if not isinstance(edges, list):
+                continue
+            normalized_edges: list[dict[str, Any]] = []
+            for idx, item in enumerate(edges):
+                entry = _normalize_connection_entry(item, edge_type, idx)
+                if entry is not None:
+                    normalized_edges.append(entry)
+            if normalized_edges:
+                normalized_bucket[edge_type] = normalized_edges
+
+        if normalized_bucket:
+            normalized[source_id] = normalized_bucket
+
+    return normalized
+
+
+def _normalize_legacy_edges(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    for index, edge in enumerate(raw):
+        if not _is_dict(edge):
+            continue
+        source = edge.get("source")
+        target = edge.get("target")
+        if not isinstance(source, str) or not isinstance(target, str):
+            continue
+
+        edge_type = edge.get("type") if edge.get("type") in {"LR", "TB"} else None
+        if edge_type is None and _is_dict(edge.get("data")):
+            data_edge_type = edge["data"].get("edgeType")
+            if data_edge_type in {"LR", "TB"}:
+                edge_type = data_edge_type
+        if edge_type is None:
+            source_handle = edge.get("sourceHandle")
+            target_handle = edge.get("targetHandle")
+            is_vertical = source_handle in {"top", "bottom"} or target_handle in {
+                "top",
+                "bottom",
+            }
+            edge_type = "TB" if is_vertical else "LR"
+
+        normalized_edge: dict[str, Any] = {
+            "id": edge.get("id") if isinstance(edge.get("id"), str) else f"legacy-edge-{index}",
+            "source": source,
+            "target": target,
+            "type": edge_type,
+        }
+        if isinstance(edge.get("sourceHandle"), str):
+            normalized_edge["sourceHandle"] = edge["sourceHandle"]
+        if isinstance(edge.get("targetHandle"), str):
+            normalized_edge["targetHandle"] = edge["targetHandle"]
+
+        normalized.append(normalized_edge)
+
+    return normalized
+
+
+def _legacy_edges_to_connections(edges: list[dict[str, Any]]) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    normalized: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    seen: set[str] = set()
+
+    for edge in edges:
+        source = edge["source"]
+        target = edge["target"]
+        edge_type = edge["type"]
+        edge_key = f"{source}|{target}|{edge_type}|{edge.get('sourceHandle', '')}|{edge.get('targetHandle', '')}"
+        if edge_key in seen:
+            continue
+        seen.add(edge_key)
+
+        source_bucket = normalized.setdefault(source, {})
+        edge_list = source_bucket.setdefault(edge_type, [])
+        entry: dict[str, Any] = {
+            "dest-node": target,
+            "type": edge_type,
+            "index": len(edge_list),
+        }
+        if isinstance(edge.get("sourceHandle"), str):
+            entry["sourceHandle"] = edge["sourceHandle"]
+        if isinstance(edge.get("targetHandle"), str):
+            entry["targetHandle"] = edge["targetHandle"]
+
+        edge_list.append(entry)
+
+    return normalized
+
+
+def _normalize_hidden_nodes(raw: Any) -> dict[str, list[dict[str, Any]]] | None:
+    if not _is_dict(raw):
+        return None
+
+    normalized: dict[str, list[dict[str, Any]]] = {}
+    for group_id, group_nodes in raw.items():
+        if not isinstance(group_id, str) or not isinstance(group_nodes, list):
+            continue
+        nodes = [node for node in (_normalize_node(item) for item in group_nodes) if node is not None]
+        if nodes:
+            normalized[group_id] = nodes
+
+    return normalized or None
+
+
+def _normalize_hidden_edge(raw: Any, index: int) -> dict[str, Any] | None:
+    if not _is_dict(raw):
+        return None
+    source = raw.get("source")
+    target = raw.get("target")
+    if not isinstance(source, str) or not isinstance(target, str):
+        return None
+
+    normalized: dict[str, Any] = {
+        "id": raw.get("id") if isinstance(raw.get("id"), str) else f"hidden-edge-{index}",
+        "source": source,
+        "target": target,
+        "type": "TB" if raw.get("type") == "TB" else "LR",
+    }
+    if isinstance(raw.get("sourceHandle"), str):
+        normalized["sourceHandle"] = raw["sourceHandle"]
+    if isinstance(raw.get("targetHandle"), str):
+        normalized["targetHandle"] = raw["targetHandle"]
+
+    return normalized
+
+
+def _normalize_hidden_edges(raw: Any) -> dict[str, list[dict[str, Any]]] | None:
+    if not _is_dict(raw):
+        return None
+
+    normalized: dict[str, list[dict[str, Any]]] = {}
+    for group_id, group_edges in raw.items():
+        if not isinstance(group_id, str) or not isinstance(group_edges, list):
+            continue
+        edges: list[dict[str, Any]] = []
+        for index, item in enumerate(group_edges):
+            edge = _normalize_hidden_edge(item, index)
+            if edge is not None:
+                edges.append(edge)
+        if edges:
+            normalized[group_id] = edges
+
+    return normalized or None
+
+
+def _normalize_meta(raw: Any) -> dict[str, Any]:
+    meta = raw if _is_dict(raw) else {}
+    canvas = meta.get("canvas") if _is_dict(meta.get("canvas")) else {}
+    pan = canvas.get("pan") if _is_dict(canvas.get("pan")) else {}
+
+    normalized_meta: dict[str, Any] = {
+        "canvas": {
+            "zoom": _to_number(canvas.get("zoom"), DEFAULT_ZOOM),
+            "pan": {
+                "x": _to_number(pan.get("x"), DEFAULT_PAN_X),
+                "y": _to_number(pan.get("y"), DEFAULT_PAN_Y),
+            },
+        }
+    }
+
+    if isinstance(meta.get("lastPrompt"), str):
+        normalized_meta["lastPrompt"] = meta["lastPrompt"]
+    if isinstance(meta.get("lastPromptAt"), str):
+        normalized_meta["lastPromptAt"] = meta["lastPromptAt"]
+
+    return normalized_meta
+
+
+def normalize_arch_canvas_data(raw: Any) -> dict[str, Any]:
+    """
+    Normalize any arch canvas payload into canonical workflow JSON shape.
+    """
+    payload = raw if _is_dict(raw) else {}
+
+    nodes = [
+        node
+        for node in (_normalize_node(item) for item in payload.get("nodes", []))
+        if node is not None
+    ] if isinstance(payload.get("nodes"), list) else []
+
+    connections = _normalize_connections(payload.get("connections"))
+    if not connections:
+        legacy_edges = _normalize_legacy_edges(payload.get("edges"))
+        if legacy_edges:
+            connections = _legacy_edges_to_connections(legacy_edges)
+
+    sticky_notes = [
+        note
+        for note in (_normalize_sticky_note(item) for item in payload.get("stickyNotes", []))
+        if note is not None
+    ] if isinstance(payload.get("stickyNotes"), list) else []
+
+    normalized: dict[str, Any] = {
+        "nodes": nodes,
+        "connections": connections,
+        "stickyNotes": sticky_notes,
+        "meta": _normalize_meta(payload.get("meta")),
+    }
+
+    hidden_nodes = _normalize_hidden_nodes(payload.get("hiddenNodes"))
+    if hidden_nodes:
+        normalized["hiddenNodes"] = hidden_nodes
+
+    hidden_edges = _normalize_hidden_edges(payload.get("hiddenEdges"))
+    if hidden_edges:
+        normalized["hiddenEdges"] = hidden_edges
+
+    return normalized

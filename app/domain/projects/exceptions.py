@@ -2,6 +2,9 @@
 Project domain exceptions.
 """
 
+from datetime import datetime
+from typing import Any
+
 
 class ProjectNotFoundError(Exception):
     """Raised when a project is not found."""
@@ -31,3 +34,20 @@ class SandboxUnhealthyError(Exception):
     """Raised when circuit breaker is tripped for a sandbox."""
 
     pass
+
+
+class ArchVersionConflictError(Exception):
+    """Raised when an arch canvas update uses a stale base version."""
+
+    def __init__(
+        self,
+        project_id: int,
+        current_version: int,
+        current_data: dict[str, Any],
+        updated_at: datetime,
+    ):
+        self.project_id = project_id
+        self.current_version = current_version
+        self.current_data = current_data
+        self.updated_at = updated_at
+        super().__init__("Arch canvas version conflict")
