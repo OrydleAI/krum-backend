@@ -60,6 +60,7 @@ dmypy.json
 .env
 .env.local
 .env.*.local
+db/dbmate.env
 
 # Database
 *.db
