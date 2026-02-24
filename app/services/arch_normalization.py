@@ -9,6 +9,7 @@ from typing import Any
 DEFAULT_ZOOM = 1
 DEFAULT_PAN_X = 0
 DEFAULT_PAN_Y = 0
+EDGE_LABEL_MAX_LENGTH = 60
 
 
 def default_arch_canvas_data() -> dict[str, Any]:
@@ -34,6 +35,15 @@ def _to_number(value: Any, fallback: float | int) -> float | int:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value
     return fallback
+
+
+def _normalize_edge_label(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    return trimmed[:EDGE_LABEL_MAX_LENGTH]
 
 
 def _normalize_position(value: Any) -> dict[str, float | int]:
@@ -125,6 +135,9 @@ def _normalize_connection_entry(
         entry["sourceHandle"] = raw["sourceHandle"]
     if isinstance(raw.get("targetHandle"), str) and raw.get("targetHandle"):
         entry["targetHandle"] = raw["targetHandle"]
+    label = _normalize_edge_label(raw.get("label"))
+    if label:
+        entry["label"] = label
 
     return entry
 
@@ -194,6 +207,11 @@ def _normalize_legacy_edges(raw: Any) -> list[dict[str, Any]]:
             normalized_edge["sourceHandle"] = edge["sourceHandle"]
         if isinstance(edge.get("targetHandle"), str):
             normalized_edge["targetHandle"] = edge["targetHandle"]
+        label = _normalize_edge_label(edge.get("label"))
+        if label is None and _is_dict(edge.get("data")):
+            label = _normalize_edge_label(edge["data"].get("label"))
+        if label:
+            normalized_edge["label"] = label
 
         normalized.append(normalized_edge)
 
@@ -224,6 +242,9 @@ def _legacy_edges_to_connections(edges: list[dict[str, Any]]) -> dict[str, dict[
             entry["sourceHandle"] = edge["sourceHandle"]
         if isinstance(edge.get("targetHandle"), str):
             entry["targetHandle"] = edge["targetHandle"]
+        label = _normalize_edge_label(edge.get("label"))
+        if label:
+            entry["label"] = label
 
         edge_list.append(entry)
 
@@ -263,6 +284,9 @@ def _normalize_hidden_edge(raw: Any, index: int) -> dict[str, Any] | None:
         normalized["sourceHandle"] = raw["sourceHandle"]
     if isinstance(raw.get("targetHandle"), str):
         normalized["targetHandle"] = raw["targetHandle"]
+    label = _normalize_edge_label(raw.get("label"))
+    if label:
+        normalized["label"] = label
 
     return normalized
 

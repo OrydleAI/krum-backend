@@ -79,3 +79,100 @@ def test_normalize_arch_canvas_data_fixes_meta_canvas_defaults():
     )
 
     assert normalized["meta"]["canvas"] == {"zoom": 1, "pan": {"x": 5, "y": 0}}
+
+
+def test_normalize_arch_canvas_data_preserves_connection_label():
+    normalized = normalize_arch_canvas_data(
+        {
+            "connections": {
+                "n1": {
+                    "LR": [
+                        {
+                            "dest-node": "n2",
+                            "type": "LR",
+                            "index": 0,
+                            "label": "  Sends data to  ",
+                        }
+                    ]
+                }
+            }
+        }
+    )
+
+    assert normalized["connections"]["n1"]["LR"][0]["label"] == "Sends data to"
+
+
+def test_normalize_arch_canvas_data_trims_and_caps_connection_label():
+    long_label = "x" * 100
+    normalized = normalize_arch_canvas_data(
+        {
+            "connections": {
+                "n1": {
+                    "LR": [
+                        {
+                            "dest-node": "n2",
+                            "type": "LR",
+                            "index": 0,
+                            "label": f"  {long_label}  ",
+                        }
+                    ]
+                }
+            }
+        }
+    )
+
+    assert normalized["connections"]["n1"]["LR"][0]["label"] == "x" * 60
+
+
+def test_normalize_arch_canvas_data_drops_empty_connection_label():
+    normalized = normalize_arch_canvas_data(
+        {
+            "connections": {
+                "n1": {
+                    "LR": [
+                        {
+                            "dest-node": "n2",
+                            "type": "LR",
+                            "index": 0,
+                            "label": "   ",
+                        }
+                    ]
+                }
+            }
+        }
+    )
+
+    assert "label" not in normalized["connections"]["n1"]["LR"][0]
+
+
+def test_normalize_arch_canvas_data_preserves_hidden_edge_label():
+    normalized = normalize_arch_canvas_data(
+        {
+            "hiddenEdges": {
+                "group-1": [
+                    {"id": "e1", "source": "a", "target": "b", "type": "LR", "label": "  tunnel  "}
+                ]
+            }
+        }
+    )
+
+    assert normalized["hiddenEdges"]["group-1"][0]["label"] == "tunnel"
+
+
+def test_normalize_arch_canvas_data_migrates_legacy_edge_label():
+    normalized = normalize_arch_canvas_data(
+        {
+            "edges": [
+                {
+                    "id": "e1",
+                    "source": "a",
+                    "target": "b",
+                    "sourceHandle": "right",
+                    "targetHandle": "left",
+                    "data": {"edgeType": "LR", "label": "  API call  "},
+                }
+            ]
+        }
+    )
+
+    assert normalized["connections"]["a"]["LR"][0]["label"] == "API call"
