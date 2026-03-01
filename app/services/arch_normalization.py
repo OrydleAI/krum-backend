@@ -1,5 +1,9 @@
 """
 Arch canvas payload normalization utilities.
+
+Supports both v1 (legacy) and v2 (model-view) formats:
+- v1: { nodes: [], connections: {}, stickyNotes: [], meta: {} }
+- v2: { version: 2, nodes: {}, edges: {}, stickyNotes: {}, views: {}, activeViewId: string }
 """
 
 from __future__ import annotations
@@ -10,10 +14,22 @@ DEFAULT_ZOOM = 1
 DEFAULT_PAN_X = 0
 DEFAULT_PAN_Y = 0
 EDGE_LABEL_MAX_LENGTH = 60
+DEFAULT_VIEW_ID = "view_default"
+
+
+def _detect_version(payload: dict[str, Any]) -> int:
+    """Detect workflow format version from payload."""
+    version = payload.get("version")
+    if version == 2:
+        return 2
+    # Heuristic: v2 has nodes as dict, v1 has nodes as list
+    if isinstance(payload.get("nodes"), dict):
+        return 2
+    return 1
 
 
 def default_arch_canvas_data() -> dict[str, Any]:
-    """Return canonical default arch canvas payload."""
+    """Return canonical default arch canvas payload (v1 format for backward compat)."""
     return {
         "nodes": [],
         "connections": {},
@@ -24,6 +40,34 @@ def default_arch_canvas_data() -> dict[str, Any]:
                 "pan": {"x": DEFAULT_PAN_X, "y": DEFAULT_PAN_Y},
             }
         },
+    }
+
+
+def default_arch_canvas_data_v2() -> dict[str, Any]:
+    """Return canonical default arch canvas payload in v2 format."""
+    return {
+        "version": 2,
+        "nodes": {},
+        "edges": {},
+        "stickyNotes": {},
+        "views": {
+            DEFAULT_VIEW_ID: {
+                "id": DEFAULT_VIEW_ID,
+                "name": "Main View",
+                "nodeIds": [],
+                "edgeIds": [],
+                "layout": {},
+                "groupState": {},
+                "scopeNodeId": None,
+                "meta": {
+                    "canvas": {
+                        "zoom": DEFAULT_ZOOM,
+                        "pan": {"x": DEFAULT_PAN_X, "y": DEFAULT_PAN_Y},
+                    }
+                },
+            }
+        },
+        "activeViewId": DEFAULT_VIEW_ID,
     }
 
 
@@ -53,6 +97,18 @@ def _normalize_position(value: Any) -> dict[str, float | int]:
         "x": _to_number(value.get("x"), DEFAULT_PAN_X),
         "y": _to_number(value.get("y"), DEFAULT_PAN_Y),
     }
+
+
+def _normalize_layout_entry(value: Any) -> dict[str, float | int]:
+    entry = _normalize_position(value)
+    if _is_dict(value):
+        width = value.get("width")
+        height = value.get("height")
+        if isinstance(width, (int, float)) and not isinstance(width, bool):
+            entry["width"] = width
+        if isinstance(height, (int, float)) and not isinstance(height, bool):
+            entry["height"] = height
+    return entry
 
 
 def _normalize_node(raw: Any) -> dict[str, Any] | None:
@@ -333,12 +389,196 @@ def _normalize_meta(raw: Any) -> dict[str, Any]:
     return normalized_meta
 
 
-def normalize_arch_canvas_data(raw: Any) -> dict[str, Any]:
-    """
-    Normalize any arch canvas payload into canonical workflow JSON shape.
-    """
-    payload = raw if _is_dict(raw) else {}
+def _normalize_v2_model_node(node_id: str, raw: Any) -> dict[str, Any] | None:
+    """Normalize a v2 model node (stored as dict value)."""
+    if not _is_dict(raw):
+        return None
+    
+    # Ensure required fields
+    if not isinstance(raw.get("id"), str) or raw["id"] != node_id:
+        return None
+    if not isinstance(raw.get("type"), str):
+        return None
+    
+    node: dict[str, Any] = {
+        "id": node_id,
+        "type": raw["type"],
+        "data": dict(raw["data"]) if _is_dict(raw.get("data")) else {"label": node_id},
+    }
+    
+    if isinstance(raw.get("parentId"), str):
+        node["parentId"] = raw["parentId"]
+    if _is_dict(raw.get("style")):
+        node["style"] = raw["style"]
+    
+    return node
 
+
+def _normalize_v2_edge(edge_id: str, raw: Any) -> dict[str, Any] | None:
+    """Normalize a v2 model edge (stored as dict value)."""
+    if not _is_dict(raw):
+        return None
+    
+    if not isinstance(raw.get("id"), str) or raw["id"] != edge_id:
+        return None
+    
+    source = raw.get("source")
+    dest = raw.get("dest")
+    if not _is_dict(source) or not _is_dict(dest):
+        return None
+    if not isinstance(source.get("nodeId"), str) or not isinstance(dest.get("nodeId"), str):
+        return None
+    
+    edge: dict[str, Any] = {
+        "id": edge_id,
+        "source": {
+            "nodeId": source["nodeId"],
+        },
+        "dest": {
+            "nodeId": dest["nodeId"],
+        },
+    }
+    
+    # Handle is optional
+    if isinstance(source.get("handle"), str):
+        edge["source"]["handle"] = source["handle"]
+    if isinstance(dest.get("handle"), str):
+        edge["dest"]["handle"] = dest["handle"]
+    
+    name = _normalize_edge_label(raw.get("name"))
+    if name:
+        edge["name"] = name
+    
+    return edge
+
+
+def _normalize_v2_sticky_note(note_id: str, raw: Any) -> dict[str, Any] | None:
+    """Normalize a v2 sticky note (stored as dict value)."""
+    if not _is_dict(raw):
+        return None
+    
+    if not isinstance(raw.get("id"), str) or raw["id"] != note_id:
+        return None
+    
+    note: dict[str, Any] = {
+        "id": note_id,
+        "text": raw.get("text") if isinstance(raw.get("text"), str) else "",
+    }
+    
+    if isinstance(raw.get("color"), str):
+        note["color"] = raw["color"]
+    if isinstance(raw.get("width"), (int, float)) and not isinstance(raw.get("width"), bool):
+        note["width"] = raw["width"]
+    if isinstance(raw.get("height"), (int, float)) and not isinstance(raw.get("height"), bool):
+        note["height"] = raw["height"]
+    
+    return note
+
+
+def _normalize_v2_view(view_id: str, raw: Any) -> dict[str, Any]:
+    """Normalize a v2 view definition."""
+    if not _is_dict(raw):
+        return {
+            "id": view_id,
+            "name": "Main View",
+            "nodeIds": [],
+            "edgeIds": [],
+            "layout": {},
+            "groupState": {},
+            "scopeNodeId": None,
+            "meta": {"canvas": {"zoom": DEFAULT_ZOOM, "pan": {"x": DEFAULT_PAN_X, "y": DEFAULT_PAN_Y}}},
+        }
+    
+    layout: dict[str, dict[str, float | int]] = {}
+    if _is_dict(raw.get("layout")):
+        for item_id, pos in raw["layout"].items():
+            if isinstance(item_id, str) and _is_dict(pos):
+                layout[item_id] = _normalize_layout_entry(pos)
+    
+    group_state: dict[str, dict[str, bool]] = {}
+    if _is_dict(raw.get("groupState")):
+        for group_id, state in raw["groupState"].items():
+            if isinstance(group_id, str) and _is_dict(state):
+                group_state[group_id] = {
+                    "collapsed": bool(state.get("collapsed", False))
+                }
+
+    node_ids = raw.get("nodeIds")
+    normalized_node_ids = [node_id for node_id in node_ids if isinstance(node_id, str)] if isinstance(node_ids, list) else []
+
+    edge_ids = raw.get("edgeIds")
+    normalized_edge_ids = [edge_id for edge_id in edge_ids if isinstance(edge_id, str)] if isinstance(edge_ids, list) else []
+
+    scope_node_id = raw.get("scopeNodeId") if isinstance(raw.get("scopeNodeId"), str) else None
+    
+    view: dict[str, Any] = {
+        "id": view_id,
+        "name": raw.get("name") if isinstance(raw.get("name"), str) else "Main View",
+        "nodeIds": normalized_node_ids,
+        "edgeIds": normalized_edge_ids,
+        "layout": layout,
+        "groupState": group_state,
+        "scopeNodeId": scope_node_id,
+        "meta": _normalize_meta(raw.get("meta")),
+    }
+    
+    return view
+
+
+def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a v2 arch canvas payload."""
+    # Normalize nodes (dict of ModelNode)
+    nodes: dict[str, dict[str, Any]] = {}
+    if _is_dict(payload.get("nodes")):
+        for node_id, raw_node in payload["nodes"].items():
+            normalized_node = _normalize_v2_model_node(node_id, raw_node)
+            if normalized_node:
+                nodes[node_id] = normalized_node
+    
+    # Normalize edges (dict of ModelEdge)
+    edges: dict[str, dict[str, Any]] = {}
+    if _is_dict(payload.get("edges")):
+        for edge_id, raw_edge in payload["edges"].items():
+            normalized_edge = _normalize_v2_edge(edge_id, raw_edge)
+            if normalized_edge:
+                edges[edge_id] = normalized_edge
+    
+    # Normalize sticky notes (dict of ModelStickyNote)
+    sticky_notes: dict[str, dict[str, Any]] = {}
+    if _is_dict(payload.get("stickyNotes")):
+        for note_id, raw_note in payload["stickyNotes"].items():
+            normalized_note = _normalize_v2_sticky_note(note_id, raw_note)
+            if normalized_note:
+                sticky_notes[note_id] = normalized_note
+    
+    # Normalize views
+    views: dict[str, dict[str, Any]] = {}
+    if _is_dict(payload.get("views")):
+        for view_id, raw_view in payload["views"].items():
+            if isinstance(view_id, str):
+                views[view_id] = _normalize_v2_view(view_id, raw_view)
+    
+    # Ensure at least one view exists
+    if not views:
+        views[DEFAULT_VIEW_ID] = _normalize_v2_view(DEFAULT_VIEW_ID, None)
+    
+    # Normalize activeViewId
+    active_view_id = payload.get("activeViewId")
+    if not isinstance(active_view_id, str) or active_view_id not in views:
+        active_view_id = next(iter(views.keys()))
+    
+    return {
+        "version": 2,
+        "nodes": nodes,
+        "edges": edges,
+        "stickyNotes": sticky_notes,
+        "views": views,
+        "activeViewId": active_view_id,
+    }
+
+
+def _normalize_arch_canvas_data_v1(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a v1 (legacy) arch canvas payload."""
     nodes = [
         node
         for node in (_normalize_node(item) for item in payload.get("nodes", []))
@@ -373,3 +613,196 @@ def normalize_arch_canvas_data(raw: Any) -> dict[str, Any]:
         normalized["hiddenEdges"] = hidden_edges
 
     return normalized
+
+
+def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
+    """Convert a normalized v1 payload into canonical v2 shape."""
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: dict[str, dict[str, Any]] = {}
+    sticky_notes: dict[str, dict[str, Any]] = {}
+    layout: dict[str, dict[str, float | int]] = {}
+    group_state: dict[str, dict[str, bool]] = {}
+    edge_counter = 0
+
+    def _add_node(raw_node: dict[str, Any]) -> None:
+        node_id = raw_node["id"]
+        node_type = raw_node.get("type", "default")
+        node_data = dict(raw_node.get("data") or {})
+
+        model_type = node_type
+        if node_type == "custom" and node_data.get("originalType") == "group":
+            model_type = "group"
+
+        node: dict[str, Any] = {
+            "id": node_id,
+            "type": model_type,
+            "data": node_data,
+        }
+
+        if isinstance(raw_node.get("parentId"), str):
+            node["parentId"] = raw_node["parentId"]
+        if _is_dict(raw_node.get("style")):
+            node["style"] = raw_node["style"]
+
+        nodes[node_id] = node
+
+        original_position = node_data.get("originalPosition")
+        if (
+            node_type == "custom"
+            and node_data.get("originalType") == "group"
+            and _is_dict(original_position)
+        ):
+            entry = _normalize_layout_entry(original_position)
+            if _is_dict(node.get("style")):
+                width = node["style"].get("width")
+                height = node["style"].get("height")
+                if isinstance(width, (int, float)) and not isinstance(width, bool):
+                    entry["width"] = width
+                if isinstance(height, (int, float)) and not isinstance(height, bool):
+                    entry["height"] = height
+            layout[node_id] = entry
+            group_state[node_id] = {"collapsed": True}
+        else:
+            entry = _normalize_layout_entry(raw_node.get("position"))
+            if _is_dict(raw_node.get("style")):
+                width = raw_node["style"].get("width")
+                height = raw_node["style"].get("height")
+                if isinstance(width, (int, float)) and not isinstance(width, bool):
+                    entry["width"] = width
+                if isinstance(height, (int, float)) and not isinstance(height, bool):
+                    entry["height"] = height
+            layout[node_id] = entry
+            if bool(node_data.get("isCollapsed")):
+                group_state[node_id] = {"collapsed": True}
+
+    def _add_edge(
+        source_id: str,
+        dest_id: str,
+        source_handle: str | None,
+        target_handle: str | None,
+        label: str | None,
+    ) -> None:
+        nonlocal edge_counter
+        edge_id = f"edge_{edge_counter}"
+        edge_counter += 1
+        edge: dict[str, Any] = {
+            "id": edge_id,
+            "source": {"nodeId": source_id},
+            "dest": {"nodeId": dest_id},
+        }
+        if source_handle:
+            edge["source"]["handle"] = source_handle
+        if target_handle:
+            edge["dest"]["handle"] = target_handle
+        if label:
+            edge["name"] = label
+        edges[edge_id] = edge
+
+    for node in v1.get("nodes", []):
+        if _is_dict(node) and isinstance(node.get("id"), str):
+            _add_node(node)
+
+    if _is_dict(v1.get("hiddenNodes")):
+        for _, hidden_nodes in v1["hiddenNodes"].items():
+            if isinstance(hidden_nodes, list):
+                for node in hidden_nodes:
+                    if _is_dict(node) and isinstance(node.get("id"), str) and node["id"] not in nodes:
+                        _add_node(node)
+
+    for note in v1.get("stickyNotes", []):
+        if not _is_dict(note) or not isinstance(note.get("id"), str):
+            continue
+        note_id = note["id"]
+        sticky: dict[str, Any] = {
+            "id": note_id,
+            "text": note.get("text") if isinstance(note.get("text"), str) else "",
+        }
+        if isinstance(note.get("color"), str):
+            sticky["color"] = note["color"]
+        if isinstance(note.get("width"), (int, float)) and not isinstance(note.get("width"), bool):
+            sticky["width"] = note["width"]
+        if isinstance(note.get("height"), (int, float)) and not isinstance(note.get("height"), bool):
+            sticky["height"] = note["height"]
+        sticky_notes[note_id] = sticky
+        entry = _normalize_layout_entry(note.get("position"))
+        if isinstance(sticky.get("width"), (int, float)) and not isinstance(sticky.get("width"), bool):
+            entry["width"] = sticky["width"]
+        if isinstance(sticky.get("height"), (int, float)) and not isinstance(sticky.get("height"), bool):
+            entry["height"] = sticky["height"]
+        layout[note_id] = entry
+
+    for source_id, buckets in v1.get("connections", {}).items():
+        if not isinstance(source_id, str) or not _is_dict(buckets):
+            continue
+        for axis in ("LR", "TB"):
+            entries = buckets.get(axis)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not _is_dict(entry) or not isinstance(entry.get("dest-node"), str):
+                    continue
+                _add_edge(
+                    source_id,
+                    entry["dest-node"],
+                    entry.get("sourceHandle") if isinstance(entry.get("sourceHandle"), str) else None,
+                    entry.get("targetHandle") if isinstance(entry.get("targetHandle"), str) else None,
+                    _normalize_edge_label(entry.get("label")),
+                )
+
+    if _is_dict(v1.get("hiddenEdges")):
+        for _, hidden_edges in v1["hiddenEdges"].items():
+            if not isinstance(hidden_edges, list):
+                continue
+            for edge in hidden_edges:
+                if not _is_dict(edge):
+                    continue
+                source_id = edge.get("source")
+                dest_id = edge.get("target")
+                if not isinstance(source_id, str) or not isinstance(dest_id, str):
+                    continue
+                _add_edge(
+                    source_id,
+                    dest_id,
+                    edge.get("sourceHandle") if isinstance(edge.get("sourceHandle"), str) else None,
+                    edge.get("targetHandle") if isinstance(edge.get("targetHandle"), str) else None,
+                    _normalize_edge_label(edge.get("label")),
+                )
+
+    view: dict[str, Any] = {
+        "id": DEFAULT_VIEW_ID,
+        "name": "Main View",
+        "nodeIds": list(layout.keys()),
+        "edgeIds": list(edges.keys()),
+        "layout": layout,
+        "groupState": group_state,
+        "scopeNodeId": None,
+        "meta": _normalize_meta(v1.get("meta")),
+    }
+
+    return {
+        "version": 2,
+        "nodes": nodes,
+        "edges": edges,
+        "stickyNotes": sticky_notes,
+        "views": {DEFAULT_VIEW_ID: view},
+        "activeViewId": DEFAULT_VIEW_ID,
+    }
+
+
+def normalize_arch_canvas_data(raw: Any) -> dict[str, Any]:
+    """
+    Normalize any arch canvas payload into canonical workflow JSON shape.
+    
+    Supports both v1 and v2 formats:
+    - v1: { nodes: [], connections: {}, stickyNotes: [], meta: {} }
+    - v2: { version: 2, nodes: {}, edges: {}, stickyNotes: {}, views: {}, activeViewId: string }
+    
+    Returns canonical v2 payload for all inputs.
+    """
+    payload = raw if _is_dict(raw) else {}
+    
+    version = _detect_version(payload)
+    if version == 2:
+        return _normalize_arch_canvas_data_v2(payload)
+    else:
+        return _convert_v1_to_v2(_normalize_arch_canvas_data_v1(payload))

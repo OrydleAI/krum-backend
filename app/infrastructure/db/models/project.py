@@ -14,15 +14,28 @@ from app.infrastructure.db.base import Base
 
 def _default_arch_canvas_data() -> dict[str, Any]:
     return {
-        "nodes": [],
-        "connections": {},
-        "stickyNotes": [],
-        "meta": {
-            "canvas": {
-                "zoom": 1,
-                "pan": {"x": 0, "y": 0},
+        "version": 2,
+        "nodes": {},
+        "edges": {},
+        "stickyNotes": {},
+        "views": {
+            "view_default": {
+                "id": "view_default",
+                "name": "Main View",
+                "nodeIds": [],
+                "edgeIds": [],
+                "layout": {},
+                "groupState": {},
+                "scopeNodeId": None,
+                "meta": {
+                    "canvas": {
+                        "zoom": 1,
+                        "pan": {"x": 0, "y": 0},
+                    }
+                },
             }
         },
+        "activeViewId": "view_default",
     }
 
 
