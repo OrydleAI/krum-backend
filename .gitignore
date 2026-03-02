@@ -67,6 +67,7 @@ db/dbmate.env
 *.sqlite
 *.sqlite3
 db/schema.sql
+db/db/
 
 # Logs
 *.log
