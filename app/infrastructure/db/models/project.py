@@ -17,6 +17,7 @@ def _default_arch_canvas_data() -> dict[str, Any]:
         "version": 2,
         "nodes": {},
         "edges": {},
+        # Legacy compatibility only; canonical sticky notes are view-scoped.
         "stickyNotes": {},
         "views": {
             "view_default": {
@@ -24,6 +25,7 @@ def _default_arch_canvas_data() -> dict[str, Any]:
                 "name": "Main View",
                 "nodeIds": [],
                 "edgeIds": [],
+                "stickyNotes": {},
                 "layout": {},
                 "groupState": {},
                 "scopeNodeId": None,

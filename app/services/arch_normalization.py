@@ -3,7 +3,7 @@ Arch canvas payload normalization utilities.
 
 Supports both v1 (legacy) and v2 (model-view) formats:
 - v1: { nodes: [], connections: {}, stickyNotes: [], meta: {} }
-- v2: { version: 2, nodes: {}, edges: {}, stickyNotes: {}, views: {}, activeViewId: string }
+- v2: { version: 2, nodes: {}, edges: {}, views: {<id>: { stickyNotes: {} }}, activeViewId: string }
 """
 
 from __future__ import annotations
@@ -54,6 +54,7 @@ def default_arch_canvas_data_v2() -> dict[str, Any]:
         "nodeToChildView": {},
         "nodes": {},
         "edges": {},
+        # Legacy compatibility only; canonical sticky notes live under views[*].stickyNotes.
         "stickyNotes": {},
         "views": {
             DEFAULT_VIEW_ID: {
@@ -63,6 +64,7 @@ def default_arch_canvas_data_v2() -> dict[str, Any]:
                 "parentViewId": None,
                 "scopeNodeId": None,
                 "membership": {"mode": "derived"},
+                "stickyNotes": {},
                 "layout": {},
                 "groupState": {},
                 "meta": {
@@ -524,7 +526,11 @@ def _normalize_membership(
     return {"mode": "derived"}
 
 
-def _normalize_v2_view(view_id: str, raw: Any) -> dict[str, Any]:
+def _normalize_v2_view(
+    view_id: str,
+    raw: Any,
+    legacy_sticky_notes: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Normalize a v2 view definition."""
     if not _is_dict(raw):
         return {
@@ -534,6 +540,7 @@ def _normalize_v2_view(view_id: str, raw: Any) -> dict[str, Any]:
             "parentViewId": None,
             "scopeNodeId": None,
             "membership": {"mode": "derived"},
+            "stickyNotes": {},
             "layout": {},
             "groupState": {},
             "meta": {
@@ -557,6 +564,21 @@ def _normalize_v2_view(view_id: str, raw: Any) -> dict[str, Any]:
     legacy_node_ids = [n for n in (raw.get("nodeIds") or []) if isinstance(n, str)]
     legacy_edge_ids = [e for e in (raw.get("edgeIds") or []) if isinstance(e, str)]
 
+    sticky_notes: dict[str, dict[str, Any]] = {}
+    if _is_dict(raw.get("stickyNotes")):
+        for note_id, raw_note in raw["stickyNotes"].items():
+            if not isinstance(note_id, str):
+                continue
+            normalized_note = _normalize_v2_sticky_note(note_id, raw_note)
+            if normalized_note is not None:
+                sticky_notes[note_id] = normalized_note
+
+    # Legacy fallback: lift top-level sticky notes into this view when referenced.
+    if not sticky_notes and legacy_sticky_notes:
+        for note_id, note in legacy_sticky_notes.items():
+            if note_id in layout:
+                sticky_notes[note_id] = note
+
     scope_node_id = raw.get("scopeNodeId") if isinstance(raw.get("scopeNodeId"), str) else None
 
     raw_kind = raw.get("kind")
@@ -574,6 +596,7 @@ def _normalize_v2_view(view_id: str, raw: Any) -> dict[str, Any]:
         "parentViewId": parent_view_id,
         "scopeNodeId": scope_node_id,
         "membership": membership,
+        "stickyNotes": sticky_notes,
         "layout": layout,
         "groupState": group_state,
         "meta": _normalize_meta(raw.get("meta")),
@@ -611,12 +634,28 @@ def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
     # Normalize nodeToChildView
     node_to_child_view = _normalize_node_to_child_view(payload.get("nodeToChildView"))
 
+    # Collect sticky notes from deprecated top-level key and legacy model nodes.
+    sticky_notes: dict[str, dict[str, Any]] = {}
+
     # Normalize nodes (dict of ModelNode)
     nodes: dict[str, dict[str, Any]] = {}
     if _is_dict(payload.get("nodes")):
         for node_id, raw_node in payload["nodes"].items():
             normalized_node = _normalize_v2_model_node(node_id, raw_node)
             if normalized_node:
+                if normalized_node.get("type") == "sticky-note":
+                    node_data = normalized_node.get("data")
+                    text = node_data.get("text") if _is_dict(node_data) else ""
+                    sticky_note = {
+                        "id": node_id,
+                        "text": text if isinstance(text, str) else "",
+                    }
+                    if _is_dict(node_data):
+                        color = node_data.get("color")
+                        if isinstance(color, str):
+                            sticky_note["color"] = color
+                    sticky_notes[node_id] = sticky_note
+                    continue
                 nodes[node_id] = normalized_node
 
     # Normalize edges (dict of ModelEdge)
@@ -626,9 +665,7 @@ def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
             normalized_edge = _normalize_v2_edge(edge_id, raw_edge)
             if normalized_edge:
                 edges[edge_id] = normalized_edge
-
-    # Normalize sticky notes (dict of ModelStickyNote)
-    sticky_notes: dict[str, dict[str, Any]] = {}
+    # Normalize legacy top-level sticky notes (deprecated in v2).
     if _is_dict(payload.get("stickyNotes")):
         for note_id, raw_note in payload["stickyNotes"].items():
             normalized_note = _normalize_v2_sticky_note(note_id, raw_note)
@@ -640,11 +677,11 @@ def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
     if _is_dict(payload.get("views")):
         for view_id, raw_view in payload["views"].items():
             if isinstance(view_id, str):
-                views[view_id] = _normalize_v2_view(view_id, raw_view)
+                views[view_id] = _normalize_v2_view(view_id, raw_view, sticky_notes)
 
     # Ensure at least one view exists
     if not views:
-        views[DEFAULT_VIEW_ID] = _normalize_v2_view(DEFAULT_VIEW_ID, None)
+        views[DEFAULT_VIEW_ID] = _normalize_v2_view(DEFAULT_VIEW_ID, None, sticky_notes)
 
     # Normalize activeViewId
     active_view_id = payload.get("activeViewId")
@@ -657,7 +694,8 @@ def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
         "nodeToChildView": node_to_child_view,
         "nodes": nodes,
         "edges": edges,
-        "stickyNotes": sticky_notes,
+        # Keep legacy key empty; canonical sticky notes are per-view.
+        "stickyNotes": {},
         "views": views,
         "activeViewId": active_view_id,
     }
@@ -713,7 +751,7 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
     """Convert a normalized v1 payload into canonical v2 shape."""
     nodes: dict[str, dict[str, Any]] = {}
     edges: dict[str, dict[str, Any]] = {}
-    sticky_notes: dict[str, dict[str, Any]] = {}
+    view_sticky_notes: dict[str, dict[str, Any]] = {}
     layout: dict[str, dict[str, float | int]] = {}
     group_state: dict[str, dict[str, bool]] = {}
     edge_counter = 0
@@ -823,7 +861,7 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
             note.get("height"), bool
         ):
             sticky["height"] = note["height"]
-        sticky_notes[note_id] = sticky
+        view_sticky_notes[note_id] = sticky
         entry = _normalize_layout_entry(note.get("position"))
         if isinstance(sticky.get("width"), (int, float)) and not isinstance(
             sticky.get("width"), bool
@@ -884,9 +922,10 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
         "scopeNodeId": None,
         "membership": {
             "mode": "manual",
-            "nodeIds": list(layout.keys()),
+            "nodeIds": list(nodes.keys()),
             "edgeIds": list(edges.keys()),
         },
+        "stickyNotes": view_sticky_notes,
         "layout": layout,
         "groupState": group_state,
         "meta": _normalize_meta(v1.get("meta")),
@@ -898,7 +937,8 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
         "nodeToChildView": {},
         "nodes": nodes,
         "edges": edges,
-        "stickyNotes": sticky_notes,
+        # Keep legacy key empty; canonical sticky notes are per-view.
+        "stickyNotes": {},
         "views": {DEFAULT_VIEW_ID: view},
         "activeViewId": DEFAULT_VIEW_ID,
     }
@@ -910,7 +950,7 @@ def normalize_arch_canvas_data(raw: Any) -> dict[str, Any]:
 
     Supports both v1 and v2 formats:
     - v1: { nodes: [], connections: {}, stickyNotes: [], meta: {} }
-    - v2: { version: 2, nodes: {}, edges: {}, stickyNotes: {}, views: {}, activeViewId: string }
+    - v2: { version: 2, nodes: {}, edges: {}, views: {<id>: { stickyNotes: {} }}, activeViewId: string }
 
     Returns canonical v2 payload for all inputs.
     """
