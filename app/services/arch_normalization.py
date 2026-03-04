@@ -418,6 +418,9 @@ def _normalize_v2_model_node(node_id: str, raw: Any) -> dict[str, Any] | None:
 
     if isinstance(raw.get("parentId"), str):
         node["parentId"] = raw["parentId"]
+    # Preserve c4ParentId so the ancestry resolver (hasAncestor) can walk the C4 parent chain.
+    if isinstance(raw.get("c4ParentId"), str):
+        node["c4ParentId"] = raw["c4ParentId"]
     if _is_dict(raw.get("style")):
         node["style"] = raw["style"]
 
