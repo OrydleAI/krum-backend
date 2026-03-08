@@ -49,3 +49,15 @@ async def readiness_check(db: DBSessionDep) -> HealthResponse:
         version=settings.app_version,
         environment=settings.environment,
     )
+
+
+@router.get(
+    "/health/workers",
+    status_code=status.HTTP_200_OK,
+    summary="Worker health check",
+    description="Returns health status of background workers.",
+)
+async def workers_health() -> dict:
+    """Return health status for all background workers."""
+    from app.workers import get_workers_health
+    return get_workers_health()

@@ -67,7 +67,7 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
         try:
             yield session
         except Exception as e:
-            logger.error(f"Database session error: {e}")
+            logger.error("Database session error: %s", e)
             await session.rollback()
             raise
         finally:
@@ -94,7 +94,7 @@ async def init_db() -> None:
             await session.execute(text("SELECT 1"))
             logger.info("Database connection test successful")
     except Exception as e:
-        logger.error(f"Database connection test failed: {e}")
+        logger.error("Database connection test failed: %s", e)
         raise
     
     logger.info("Database initialized successfully")

@@ -30,14 +30,20 @@ class ThreadService:
         """
         Create a new thread in a project.
         
-        This performs a transaction to:
-        1. Verify user owns the project
+        Uses SELECT FOR UPDATE on the project row to serialize concurrent
+        thread creation, ensuring only one thread has is_latest=True.
+        
+        Steps (atomic within a single transaction):
+        1. Lock the project row (SELECT FOR UPDATE)
         2. Set all existing threads to not latest
         3. Create new thread as latest
         4. Update project's latest_thread_id and increment count
+        5. Commit
         """
-        # Verify project exists and user owns it
-        project = await self.project_repo.get_by_id(project_id, user_id)
+        # Lock the project row to prevent concurrent thread creation races.
+        # SELECT FOR UPDATE serializes any other transaction that tries to
+        # create a thread or change the latest thread for the same project.
+        project = await self.project_repo.get_by_id(project_id, user_id, for_update=True)
         if not project:
             raise ProjectNotFoundError(f"Project {project_id} not found")
 
@@ -95,9 +101,13 @@ class ThreadService:
     async def update_latest_thread(
         self, project_id: int, user_id: int, langgraph_thread_id: str
     ) -> None:
-        """Update which thread is the latest for a project."""
-        # Verify project exists and user owns it
-        project = await self.project_repo.get_by_id(project_id, user_id)
+        """Update which thread is the latest for a project.
+        
+        Uses SELECT FOR UPDATE on the project row to prevent concurrent
+        updates from leaving multiple threads as is_latest=True.
+        """
+        # Lock the project row to serialize latest-thread updates
+        project = await self.project_repo.get_by_id(project_id, user_id, for_update=True)
         if not project:
             raise ProjectNotFoundError(f"Project {project_id} not found")
 
@@ -112,4 +122,19 @@ class ThreadService:
         # Update project's latest thread ID
         await self.project_repo.update_latest_thread(project_id, langgraph_thread_id)
 
+        await self.db.commit()
+
+    async def touch_thread_activity(
+        self, project_id: int, user_id: int, langgraph_thread_id: str
+    ) -> None:
+        """Update a thread's last_message_at to now."""
+        project = await self.project_repo.get_by_id(project_id, user_id)
+        if not project:
+            raise ProjectNotFoundError(f"Project {project_id} not found")
+
+        thread = await self.thread_repo.get_by_langgraph_id(langgraph_thread_id)
+        if not thread or thread.project_id != project_id:
+            raise ThreadNotFoundError(f"Thread {langgraph_thread_id} not found")
+
+        await self.thread_repo.update_last_message_at(thread.id)
         await self.db.commit()

@@ -22,6 +22,8 @@ Daytona SDK calls wrapped in asyncio.to_thread for non-blocking operation.
 """
 
 import logging
+from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +49,43 @@ def tool_response(success: bool, data: Any = None, error: Optional[str] = None) 
         "error": error,
         "data": data,
     }
+
+
+# ---------------------------------------------------------------------------
+# Lightweight in-memory cache: project_id → user_id
+# ---------------------------------------------------------------------------
+
+_PROJECT_USER_CACHE_TTL = 300  # 5 minutes default
+
+class _ProjectUserCache:
+    """Thread-safe TTL cache for project_id → user_id mappings."""
+
+    def __init__(self, ttl_seconds: int = _PROJECT_USER_CACHE_TTL) -> None:
+        self._ttl = timedelta(seconds=ttl_seconds)
+        self._data: Dict[int, tuple[int, datetime]] = {}  # project_id → (user_id, expires_at)
+        self._lock = Lock()
+
+    def get(self, project_id: int) -> Optional[int]:
+        with self._lock:
+            entry = self._data.get(project_id)
+            if entry is None:
+                return None
+            user_id, expires_at = entry
+            if datetime.now(timezone.utc) > expires_at:
+                del self._data[project_id]
+                return None
+            return user_id
+
+    def set(self, project_id: int, user_id: int) -> None:
+        with self._lock:
+            self._data[project_id] = (user_id, datetime.now(timezone.utc) + self._ttl)
+
+    def invalidate(self, project_id: int) -> None:
+        with self._lock:
+            self._data.pop(project_id, None)
+
+
+_project_user_cache = _ProjectUserCache()
 
 
 class SyncToolsService:
@@ -82,14 +121,17 @@ class SyncToolsService:
         # Get sandbox_id from cache (or DB on miss) - FAST PATH
         sandbox_id = await self._sandbox_service.get_sandbox_id_cached(project_id)
         
-        # Get project to extract user_id (still needs DB, but only once per session)
-        # TODO: Consider caching user_id as well if this becomes a bottleneck
-        project = await self._sandbox_service.project_repo.get_by_id(project_id)
-        if not project:
-            raise SandboxNotFoundError(f"Project {project_id} not found")
+        # Get user_id from cache, falling back to DB on miss
+        user_id = _project_user_cache.get(project_id)
+        if user_id is None:
+            project = await self._sandbox_service.project_repo.get_by_id(project_id)
+            if not project:
+                raise SandboxNotFoundError(f"Project {project_id} not found")
+            user_id = project.user_id
+            _project_user_cache.set(project_id, user_id)
         
         # Ensure sandbox is running (uses its own cache with 30s TTL)
-        await self._sandbox_service.ensure_sandbox_running(project_id, project.user_id)
+        await self._sandbox_service.ensure_sandbox_running(project_id, user_id)
         
         # Return sandbox instance using cached sandbox_id
         return await self._sandbox_service.daytona_repo.get_sandbox(sandbox_id)
@@ -117,14 +159,14 @@ class SyncToolsService:
             content = await self._sandbox_service.daytona_repo.download_file(sandbox, full_path)
             decoded_content = content.decode("utf-8")
             
-            logger.info(f"[file_read] Read {len(decoded_content)} chars from {path}")
+            logger.info("[file_read] Read %d chars from %s", len(decoded_content), path)
             return tool_response(True, data={"content": decoded_content})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_read] Sandbox not found: {e}")
+            logger.error("[file_read] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_read] Error reading {path}: {e}")
+            logger.error("[file_read] Error reading %s: %s", path, e)
             return tool_response(False, error=f"Failed to read file: {str(e)}")
     
     async def file_write(
@@ -154,14 +196,14 @@ class SyncToolsService:
                 sandbox, encoded, full_path
             )
             
-            logger.info(f"[file_write] Wrote {len(encoded)} bytes to {path}")
+            logger.info("[file_write] Wrote %d bytes to %s", len(encoded), path)
             return tool_response(True, data={"bytes_written": len(encoded), "path": path})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_write] Sandbox not found: {e}")
+            logger.error("[file_write] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_write] Error writing {path}: {e}")
+            logger.error("[file_write] Error writing %s: %s", path, e)
             return tool_response(False, error=f"Failed to write file: {str(e)}")
     
     async def file_delete(
@@ -190,14 +232,14 @@ class SyncToolsService:
                 sandbox, full_path, recursive=recursive
             )
             
-            logger.info(f"[file_delete] Deleted {path} (recursive={recursive})")
+            logger.info("[file_delete] Deleted %s (recursive=%s)", path, recursive)
             return tool_response(True, data={"deleted": path})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_delete] Sandbox not found: {e}")
+            logger.error("[file_delete] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_delete] Error deleting {path}: {e}")
+            logger.error("[file_delete] Error deleting %s: %s", path, e)
             return tool_response(False, error=f"Failed to delete file: {str(e)}")
     
     async def file_search_content(
@@ -235,14 +277,14 @@ class SyncToolsService:
                 for m in matches
             ]
             
-            logger.info(f"[file_search_content] Found {len(results)} matches for '{pattern}' in {path}")
+            logger.info("[file_search_content] Found %d matches for '%s' in %s", len(results), pattern, path)
             return tool_response(True, data={"matches": results, "count": len(results)})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_search_content] Sandbox not found: {e}")
+            logger.error("[file_search_content] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_search_content] Error searching {path}: {e}")
+            logger.error("[file_search_content] Error searching %s: %s", path, e)
             return tool_response(False, error=f"Failed to search files: {str(e)}")
     
     async def file_find(
@@ -272,14 +314,14 @@ class SyncToolsService:
             )
             files = result.files if hasattr(result, 'files') else []
             
-            logger.info(f"[file_find] Found {len(files)} files matching '{pattern}' in {path}")
+            logger.info("[file_find] Found %d files matching '%s' in %s", len(files), pattern, path)
             return tool_response(True, data={"files": files, "count": len(files)})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_find] Sandbox not found: {e}")
+            logger.error("[file_find] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_find] Error finding files in {path}: {e}")
+            logger.error("[file_find] Error finding files in %s: %s", path, e)
             return tool_response(False, error=f"Failed to find files: {str(e)}")
     
     async def file_replace_content(
@@ -325,7 +367,7 @@ class SyncToolsService:
             ]
             
             success_count = sum(1 for r in result_list if r["success"])
-            logger.info(f"[file_replace_content] Replaced '{pattern}' in {success_count}/{len(files)} files")
+            logger.info("[file_replace_content] Replaced '%s' in %d/%d files", pattern, success_count, len(files))
             
             return tool_response(
                 True,
@@ -337,10 +379,10 @@ class SyncToolsService:
             )
             
         except SandboxNotFoundError as e:
-            logger.error(f"[file_replace_content] Sandbox not found: {e}")
+            logger.error("[file_replace_content] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[file_replace_content] Error replacing in files: {e}")
+            logger.error("[file_replace_content] Error replacing in files: %s", e)
             return tool_response(False, error=f"Failed to replace in files: {str(e)}")
     
     async def directory_list(
@@ -378,14 +420,14 @@ class SyncToolsService:
                 for f in files
             ]
             
-            logger.info(f"[directory_list] Listed {len(entries)} entries in {path or '/'}")
+            logger.info("[directory_list] Listed %d entries in %s", len(entries), path or "/")
             return tool_response(True, data={"entries": entries, "count": len(entries)})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[directory_list] Sandbox not found: {e}")
+            logger.error("[directory_list] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[directory_list] Error listing {path}: {e}")
+            logger.error("[directory_list] Error listing %s: %s", path, e)
             return tool_response(False, error=f"Failed to list directory: {str(e)}")
     
     async def directory_create(
@@ -414,14 +456,14 @@ class SyncToolsService:
                 sandbox, full_path, mode
             )
             
-            logger.info(f"[directory_create] Created directory {path} with mode {mode}")
+            logger.info("[directory_create] Created directory %s with mode %s", path, mode)
             return tool_response(True, data={"created": path, "mode": mode})
             
         except SandboxNotFoundError as e:
-            logger.error(f"[directory_create] Sandbox not found: {e}")
+            logger.error("[directory_create] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[directory_create] Error creating {path}: {e}")
+            logger.error("[directory_create] Error creating %s: %s", path, e)
             return tool_response(False, error=f"Failed to create directory: {str(e)}")
     
     # =========================================================================
@@ -471,7 +513,7 @@ class SyncToolsService:
                 timeout=timeout,
             )
             
-            logger.info(f"[command_execute] Executed '{command}' with exit code {result['exit_code']}")
+            logger.info("[command_execute] Executed '%s' with exit code %s", command, result['exit_code'])
             return tool_response(
                 success=result["exit_code"] == 0,
                 data=result,
@@ -479,10 +521,10 @@ class SyncToolsService:
             )
             
         except SandboxNotFoundError as e:
-            logger.error(f"[command_execute] Sandbox not found: {e}")
+            logger.error("[command_execute] Sandbox not found: %s", e)
             return tool_response(False, error=str(e))
         except Exception as e:
-            logger.error(f"[command_execute] Error executing '{command}': {e}")
+            logger.error("[command_execute] Error executing '%s': %s", command, e)
             return tool_response(False, error=f"Failed to execute command: {str(e)}")
 
     # =========================================================================
@@ -548,19 +590,19 @@ class SyncToolsService:
                         "content": b64_content,
                         "error": None,
                     })
-                    logger.info(f"[download_files] Downloaded {original_path} ({len(resp.result)} bytes)")
+                    logger.info("[download_files] Downloaded %s (%d bytes)", original_path, len(resp.result))
                 else:
                     results.append({
                         "path": original_path,
                         "content": None,
                         "error": "Download failed",
                     })
-                    logger.error(f"[download_files] Failed to download {original_path}")
+                    logger.error("[download_files] Failed to download %s", original_path)
             
             return results
             
         except Exception as e:
-            logger.error(f"[download_files] Batch download error: {e}")
+            logger.error("[download_files] Batch download error: %s", e)
             return [
                 {"path": p, "content": None, "error": str(e)}
                 for p in paths
@@ -607,7 +649,7 @@ class SyncToolsService:
                     decoded_files.append((full_path, content_bytes, path))
                     results.append({"path": path, "error": None})
                 except (binascii.Error, ValueError) as e:
-                    logger.error(f"[upload_files] Invalid base64 for {path}: {e}")
+                    logger.error("[upload_files] Invalid base64 for %s: %s", path, e)
                     results.append({
                         "path": path,
                         "error": f"Invalid base64 encoding: {str(e)}",
@@ -625,12 +667,12 @@ class SyncToolsService:
             # Execute batch upload in thread if we have valid files
             if decoded_files:
                 await asyncio.to_thread(_batch_upload)
-                logger.info(f"[upload_files] Uploaded {len(decoded_files)} files")
+                logger.info("[upload_files] Uploaded %d files", len(decoded_files))
             
             return results
             
         except Exception as e:
-            logger.error(f"[upload_files] Batch upload error: {e}")
+            logger.error("[upload_files] Batch upload error: %s", e)
             return [
                 {"path": f["path"], "error": str(e)}
                 for f in files
@@ -679,16 +721,23 @@ class SyncToolsService:
             output = result.result
             exit_code = result.exit_code
             
-            logger.info(f"[execute] Command exited with code {exit_code}")
+            # Truncate large output to avoid wasting LLM context tokens
+            MAX_OUTPUT_SIZE = 100_000  # ~100KB
+            truncated = False
+            if len(output) > MAX_OUTPUT_SIZE:
+                output = output[:MAX_OUTPUT_SIZE] + "\n\n... [output truncated]"
+                truncated = True
+            
+            logger.info("[execute] Command exited with code %s", exit_code)
             
             return {
                 "output": output,
                 "exit_code": exit_code,
-                "truncated": False,
+                "truncated": truncated,
             }
             
         except Exception as e:
-            logger.error(f"[execute] Error executing '{command}': {e}")
+            logger.error("[execute] Error executing '%s': %s", command, e)
             return {
                 "output": f"Error: {str(e)}",
                 "exit_code": 1,

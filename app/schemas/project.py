@@ -24,23 +24,6 @@ class ProjectCreate(BaseModel):
     }
 
 
-class ProjectUpdate(BaseModel):
-    """Schema for updating a project."""
-
-    name: Optional[str] = Field(None, min_length=1, max_length=255)
-    description: Optional[str] = None
-    status: Optional[str] = None
-
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "name": "Updated Project Name",
-                "description": "Updated description",
-            }
-        }
-    }
-
-
 class ProjectSandboxResponse(BaseModel):
     """Schema for sandbox information in project response."""
 

@@ -175,7 +175,7 @@ class TestIsCircuitBroken:
     async def test_broken_when_threshold_reached_and_in_cooldown(self):
         # Arrange
         svc = _make_service()
-        recent_failure = datetime.utcnow() - timedelta(seconds=60)
+        recent_failure = datetime.now(timezone.utc) - timedelta(seconds=60)
         sandbox = make_sandbox(
             failure_count=CIRCUIT_BREAKER_THRESHOLD,
             last_failure_at=recent_failure,
@@ -195,7 +195,7 @@ class TestIsCircuitBroken:
         mock_db.commit = AsyncMock()
         mock_db.refresh = AsyncMock()
         svc = _make_service(mock_db)
-        old_failure = datetime.utcnow() - timedelta(seconds=CIRCUIT_BREAKER_COOLDOWN + 30)
+        old_failure = datetime.now(timezone.utc) - timedelta(seconds=CIRCUIT_BREAKER_COOLDOWN + 30)
         sandbox = make_sandbox(
             sandbox_id="sbx-old",
             failure_count=CIRCUIT_BREAKER_THRESHOLD,
@@ -246,7 +246,7 @@ class TestEnsureSandboxRunningFastPath:
         mock_db.refresh = AsyncMock()
         svc = _make_service(mock_db)
 
-        fresh_time = datetime.utcnow() - timedelta(seconds=5)
+        fresh_time = datetime.now(timezone.utc) - timedelta(seconds=5)
         sandbox_record = make_sandbox(
             project_id=42,
             sandbox_state="running",
@@ -285,11 +285,11 @@ class TestEnsureSandboxRunningCircuitBreaker:
         mock_db.refresh = AsyncMock()
         svc = _make_service(mock_db)
 
-        recent_failure = datetime.utcnow() - timedelta(seconds=60)
+        recent_failure = datetime.now(timezone.utc) - timedelta(seconds=60)
         sandbox_record = make_sandbox(
             sandbox_state="stopped",
             # Stale state_checked_at so fast path is skipped
-            state_checked_at=datetime.utcnow() - timedelta(seconds=SANDBOX_STATE_CACHE_TTL + 10),
+            state_checked_at=datetime.now(timezone.utc) - timedelta(seconds=SANDBOX_STATE_CACHE_TTL + 10),
             failure_count=CIRCUIT_BREAKER_THRESHOLD,
             last_failure_at=recent_failure,
         )

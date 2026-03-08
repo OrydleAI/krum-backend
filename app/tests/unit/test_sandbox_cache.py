@@ -13,7 +13,7 @@ What these tests protect:
 """
 
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -37,7 +37,7 @@ class TestSandboxCacheEntry:
     def test_entry_reports_expired_after_ttl_elapses(self):
         # Arrange – set TTL to past by directly manipulating expires_at
         entry = _SandboxCacheEntry(sandbox_id="sbx-001", ttl_seconds=60)
-        entry.expires_at = datetime.utcnow() - timedelta(seconds=1)
+        entry.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
         # Act + Assert
         assert entry.is_expired(), "Entry whose expires_at is in the past must report expired"
@@ -89,7 +89,7 @@ class TestSandboxCache:
         cache = self._make_cache(ttl=300)
         cache.set(project_id=2, sandbox_id="sbx-002")
         # Expire it by reaching into internal state
-        cache._cache[2].expires_at = datetime.utcnow() - timedelta(seconds=1)
+        cache._cache[2].expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
         # Act
         result = cache.get(project_id=2)
@@ -101,7 +101,7 @@ class TestSandboxCache:
         # Arrange
         cache = self._make_cache()
         cache.set(project_id=3, sandbox_id="sbx-003")
-        cache._cache[3].expires_at = datetime.utcnow() - timedelta(seconds=1)
+        cache._cache[3].expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
         # Act
         cache.get(project_id=3)  # triggers cleanup
@@ -174,7 +174,7 @@ class TestSandboxCache:
         cache = self._make_cache()
         cache.set(project_id=1, sandbox_id="sbx-001")  # valid
         cache.set(project_id=2, sandbox_id="sbx-002")  # will expire
-        cache._cache[2].expires_at = datetime.utcnow() - timedelta(seconds=1)
+        cache._cache[2].expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
 
         # Act
         stats = cache.get_stats()

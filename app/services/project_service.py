@@ -141,4 +141,5 @@ class ProjectService:
         if not updated_project:
             raise ProjectNotFoundError(f"Project {project_id} not found after update")
         
+        await self.db.commit()
         return updated_project

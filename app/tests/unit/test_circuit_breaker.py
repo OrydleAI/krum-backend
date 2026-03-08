@@ -14,7 +14,7 @@ What these tests protect:
 """
 
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,7 +60,7 @@ class TestCircuitBreaker:
 
     async def test_broken_when_threshold_reached_and_in_cooldown(self, service):
         # Arrange – threshold failures, last failure 1 minute ago (inside cooldown)
-        recent_failure = datetime.utcnow() - timedelta(seconds=60)
+        recent_failure = datetime.now(timezone.utc) - timedelta(seconds=60)
         sandbox = make_sandbox(
             failure_count=CIRCUIT_BREAKER_THRESHOLD,
             last_failure_at=recent_failure,
@@ -77,7 +77,7 @@ class TestCircuitBreaker:
 
     async def test_not_broken_when_cooldown_has_expired(self, service):
         # Arrange – threshold failures but last failure was longer ago than cooldown
-        old_failure = datetime.utcnow() - timedelta(seconds=CIRCUIT_BREAKER_COOLDOWN + 10)
+        old_failure = datetime.now(timezone.utc) - timedelta(seconds=CIRCUIT_BREAKER_COOLDOWN + 10)
         sandbox = make_sandbox(
             failure_count=CIRCUIT_BREAKER_THRESHOLD,
             last_failure_at=old_failure,
