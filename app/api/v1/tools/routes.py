@@ -40,6 +40,7 @@ from app.schemas.tool import (
     ExecuteRequest,
     ExecuteResponse,
 )
+from app.schemas.sandbox import FileTreeEntry, FullFileTreeResponse
 from app.services.tools import SyncToolsService, get_sandbox_cache
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ def _log_legacy_route(route_name: str, project_id: Optional[int] = None) -> None
 # Tool Discovery
 # =============================================================================
 
+
 @router.get(
     "/",
     response_model=ToolListResponse,
@@ -83,7 +85,7 @@ def _log_legacy_route(route_name: str, project_id: Optional[int] = None) -> None
 async def list_tools():
     """
     Get list of available tools and their parameter schemas.
-    
+
     This endpoint helps AI agents discover what tools are available
     and how to use them.
 
@@ -94,19 +96,22 @@ async def list_tools():
     for tool_name, description in TOOL_DESCRIPTIONS.items():
         param_class = TOOL_PARAMS.get(tool_name)
         param_schema = param_class.model_json_schema() if param_class else {}
-        
-        tools.append(ToolInfo(
-            name=tool_name,
-            description=description,
-            parameters=param_schema.get("properties", {}),
-        ))
-    
+
+        tools.append(
+            ToolInfo(
+                name=tool_name,
+                description=description,
+                parameters=param_schema.get("properties", {}),
+            )
+        )
+
     return ToolListResponse(tools=tools, count=len(tools))
 
 
 # =============================================================================
 # Tool Execution
 # =============================================================================
+
 
 @router.post(
     "/{project_id}/tool/execute",
@@ -121,10 +126,10 @@ async def execute_tool(
 ):
     """
     Execute a tool in the sandbox associated with the project.
-    
+
     The project_id is used to look up the sandbox_id from cache
     (or database on cache miss). The tool is then executed in that sandbox.
-    
+
     **Available Tools:**
     - `file_read`: Read file content
     - `file_write`: Write content to file
@@ -141,14 +146,14 @@ async def execute_tool(
     _log_legacy_route("POST /api/v1/tools/{project_id}/tool/execute", project_id)
     tool_name = request.tool_name
     params = request.parameters
-    
+
     # Validate tool exists
     if tool_name not in TOOL_PARAMS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown tool: {tool_name}. Available tools: {list(TOOL_PARAMS.keys())}",
         )
-    
+
     # Validate parameters
     param_class = TOOL_PARAMS[tool_name]
     try:
@@ -158,7 +163,7 @@ async def execute_tool(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Invalid parameters for {tool_name}: {e.errors()}",
         )
-    
+
     # Get tool method
     tool_method = getattr(service, tool_name, None)
     if not tool_method:
@@ -166,13 +171,13 @@ async def execute_tool(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Tool {tool_name} not implemented",
         )
-    
+
     # Execute tool
     try:
         logger.info(f"Executing tool {tool_name} for project {project_id}")
         result = await tool_method(project_id=project_id, **validated_params.model_dump())
         return ToolResponse(**result)
-        
+
     except SandboxNotFoundError as e:
         logger.error(f"Sandbox not found for project {project_id}: {e}")
         raise HTTPException(
@@ -197,6 +202,7 @@ async def execute_tool(
 # =============================================================================
 # Legacy Endpoints (Not Used by Current DeepAgents Flow)
 # =============================================================================
+
 
 @router.post(
     "/{project_id}/file/read",
@@ -275,7 +281,9 @@ async def file_search_content(
     """Search file contents (grep-like, legacy route)."""
     _log_legacy_route("POST /api/v1/tools/{project_id}/file/search", project_id)
     try:
-        result = await service.file_search_content(project_id=project_id, path=path, pattern=pattern)
+        result = await service.file_search_content(
+            project_id=project_id, path=path, pattern=pattern
+        )
         return ToolResponse(**result)
     except SandboxNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -374,6 +382,7 @@ async def command_execute(
 # DeepAgents Integration Endpoints (Phase 1)
 # =============================================================================
 
+
 @router.post(
     "/{project_id}/files/download",
     response_model=List[FileDownloadResponse],
@@ -386,7 +395,7 @@ async def batch_download_files(
 ):
     """
     Batch download files from sandbox.
-    
+
     Returns base64-encoded file content for JSON transport.
     This endpoint is for FUTURE middleware support (SummarizationMiddleware).
     Currently, all file operations go through execute() via BaseSandbox methods.
@@ -414,7 +423,7 @@ async def batch_upload_files(
 ):
     """
     Batch upload files to sandbox.
-    
+
     Expects base64-encoded file content in JSON request.
     This endpoint is for FUTURE middleware support (SkillsMiddleware, MemoryMiddleware).
     Currently, all file operations go through execute() via BaseSandbox methods.
@@ -443,7 +452,7 @@ async def execute_command(
 ):
     """
     Execute shell command in sandbox (DeepAgents-compatible).
-    
+
     This is the PRIMARY endpoint used by KrumDaytonaBackend.execute().
     All file operations from BaseSandbox methods (read, write, edit, ls, grep, glob)
     route through this endpoint.
@@ -460,8 +469,150 @@ async def execute_command(
 
 
 # =============================================================================
+# Full File Tree (single-shot find — DeepAgents execute)
+# =============================================================================
+
+# Directories to prune from the file tree scan
+_PRUNE_DIRS = [
+    "node_modules",
+    ".git",
+    ".next",
+    ".venv",
+    "venv",
+    ".turbo",
+    ".cache",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+]
+_prune_expr = " -o ".join(f'-name "{d}"' for d in _PRUNE_DIRS)
+
+# fmt: off
+_FIND_COMMAND = (
+    "find /home/krum "
+    f"\\( {_prune_expr} \\) "
+    "-prune -printf 'd\\t0\\t0\\t%P\\n' "
+    "-o -printf '%y\\t%s\\t%T@\\t%P\\n' "
+    "2>/dev/null"
+)
+# fmt: on
+
+
+def _parse_find_output(output: str, work_dir: str) -> list[FileTreeEntry]:
+    """
+    Parse tab-separated `find` output into a flat list of FileTreeEntry.
+
+    Each line format:  type\\tsize\\tmtime\\trelative_path
+      type  : 'f' (file) or 'd' (directory)
+      size  : bytes (0 for pruned dirs)
+      mtime : Unix epoch float (0 for pruned dirs)
+      path  : relative to work_dir, no leading slash
+
+    Pruned dirs appear as: d\\t0\\t0\\trelative_path
+    """
+    entries: list[FileTreeEntry] = []
+
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        parts = line.split("\t", 3)
+        if len(parts) != 4:
+            continue
+
+        type_char, size_str, mtime_str, rel_path = parts
+
+        # Skip the root itself (empty or ".")
+        if rel_path in ("", "."):
+            continue
+
+        if type_char not in ("f", "d"):
+            continue
+
+        full_path = f"{work_dir}/{rel_path}"
+        name = rel_path.split("/")[-1]
+        node_type = "file" if type_char == "f" else "folder"
+
+        size: Optional[int] = None
+        try:
+            size = int(size_str)
+        except ValueError:
+            pass
+
+        modified: Optional[float] = None
+        try:
+            mtime_float = float(mtime_str)
+            if mtime_float > 0:
+                modified = mtime_float
+        except ValueError:
+            pass
+
+        entries.append(
+            FileTreeEntry(
+                name=name,
+                path=full_path,
+                type=node_type,
+                size=size,
+                modified=modified,
+            )
+        )
+
+    return entries
+
+
+@router.get(
+    "/{project_id}/files/tree/full",
+    response_model=FullFileTreeResponse,
+    summary="Get full recursive file tree via find",
+)
+async def get_full_file_tree(
+    project_id: int,
+    service: SyncToolsService = Depends(get_tools_service),
+):
+    """
+    Return a complete recursive file tree for the project sandbox in a single
+    round-trip, using `find` executed via SyncToolsService.execute().
+
+    Heavy directories (node_modules, .git, .next, etc.) are included as empty
+    folder nodes — identical behaviour to the shallow per-folder API, but in
+    one call.
+
+    NOTE: Internal endpoint — no authentication required (LangGraph trusted network).
+    """
+    work_dir = "/home/krum"
+
+    result = await service.execute(project_id=project_id, command=_FIND_COMMAND)
+
+    output: str = result.get("output", "")
+    exit_code: int = result.get("exit_code", 1)
+
+    # If the command failed with no output at all, surface the error
+    if exit_code != 0 and not output.strip():
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"find command failed (exit_code={exit_code})",
+        )
+
+    entries = _parse_find_output(output, work_dir)
+    file_count = sum(1 for e in entries if e.type == "file")
+    folder_count = sum(1 for e in entries if e.type == "folder")
+
+    return FullFileTreeResponse(
+        work_dir=work_dir,
+        entries=entries,
+        file_count=file_count,
+        folder_count=folder_count,
+    )
+
+
+# =============================================================================
 # Cache Management
 # =============================================================================
+
 
 @router.get(
     "/cache/stats",

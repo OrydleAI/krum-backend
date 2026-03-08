@@ -12,9 +12,10 @@ from pydantic import BaseModel, Field
 # Request Schemas
 # =============================================================================
 
+
 class SandboxCreateRequest(BaseModel):
     """Request to create sandbox for project."""
-    
+
     resources: Optional[dict] = Field(
         default=None,
         description="Optional resource config with cpu, memory, disk",
@@ -24,53 +25,48 @@ class SandboxCreateRequest(BaseModel):
 
 class FileWriteRequest(BaseModel):
     """Request to write file content."""
-    
+
     path: str = Field(..., description="File path relative to workspace")
     content: str = Field(..., description="File content")
 
 
 class FileDeleteRequest(BaseModel):
     """Request to delete file."""
-    
+
     path: str = Field(..., description="File path relative to workspace")
     recursive: bool = Field(default=False, description="Delete recursively")
 
 
 class FolderCreateRequest(BaseModel):
     """Request to create folder."""
-    
+
     path: str = Field(..., description="Folder path relative to workspace")
     mode: str = Field(default="755", description="Folder permissions")
 
 
 class CommandExecuteRequest(BaseModel):
     """Request to execute command."""
-    
+
     command: str = Field(..., description="Command to execute")
-    cwd: Optional[str] = Field(
-        default=None, description="Working directory relative to workspace"
-    )
-    timeout: Optional[int] = Field(
-        default=None, description="Timeout in seconds"
-    )
+    cwd: Optional[str] = Field(default=None, description="Working directory relative to workspace")
+    timeout: Optional[int] = Field(default=None, description="Timeout in seconds")
 
 
 class CodeRunRequest(BaseModel):
     """Request to run code."""
-    
+
     code: str = Field(..., description="Code to execute")
-    timeout: Optional[int] = Field(
-        default=None, description="Timeout in seconds"
-    )
+    timeout: Optional[int] = Field(default=None, description="Timeout in seconds")
 
 
 # =============================================================================
 # Response Schemas
 # =============================================================================
 
+
 class SandboxResponse(BaseModel):
     """Sandbox details response."""
-    
+
     id: str
     name: Optional[str] = None
     state: str
@@ -89,7 +85,7 @@ class SandboxResponse(BaseModel):
 
 class SandboxStatusResponse(BaseModel):
     """Sandbox status response."""
-    
+
     project_id: int
     sandbox_id: str
     sandbox_state: str
@@ -104,7 +100,7 @@ class SandboxStatusResponse(BaseModel):
 
 class FileInfo(BaseModel):
     """File information."""
-    
+
     name: str
     is_dir: bool
     size: Optional[int] = None
@@ -114,25 +110,24 @@ class FileInfo(BaseModel):
 
 class FileListResponse(BaseModel):
     """Response for file listing."""
-    
+
     path: str
     files: list[FileInfo]
     work_dir: Optional[str] = Field(
-        default=None, 
-        description="Absolute workspace directory path in sandbox"
+        default=None, description="Absolute workspace directory path in sandbox"
     )
 
 
 class FileContentResponse(BaseModel):
     """Response for file content."""
-    
+
     path: str
     content: str
 
 
 class CommandResponse(BaseModel):
     """Response for command execution."""
-    
+
     exit_code: int
     result: str
     stdout: Optional[str] = None
@@ -140,6 +135,32 @@ class CommandResponse(BaseModel):
 
 class PreviewLinkResponse(BaseModel):
     """Response for preview link."""
-    
+
     url: str
     token: Optional[str] = None
+
+
+# =============================================================================
+# Full File Tree (single-shot find)
+# =============================================================================
+
+
+class FileTreeEntry(BaseModel):
+    """A single file or folder entry from the full file tree scan."""
+
+    name: str = Field(..., description="File or folder name")
+    path: str = Field(..., description="Absolute path in sandbox")
+    type: str = Field(..., description="'file' or 'folder'")
+    size: Optional[int] = Field(default=None, description="Size in bytes (files only)")
+    modified: Optional[float] = Field(
+        default=None, description="Last modified time as Unix epoch float"
+    )
+
+
+class FullFileTreeResponse(BaseModel):
+    """Response for a full recursive file tree scan via find."""
+
+    work_dir: str = Field(..., description="Sandbox working directory root")
+    entries: list[FileTreeEntry] = Field(..., description="Flat list of all entries")
+    file_count: int = Field(..., description="Total number of files")
+    folder_count: int = Field(..., description="Total number of folders")
