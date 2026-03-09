@@ -40,6 +40,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     from app.workers import start_workers
     start_workers()
+    
+    # Initialize AsyncDaytona
+    from app.infrastructure.daytona.client import get_async_daytona_client
+    await get_async_daytona_client()
 
     logger.info("Application startup complete")
 
@@ -50,6 +54,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     from app.workers import stop_workers
     await stop_workers()
+
+    # Close AsyncDaytona
+    from app.infrastructure.daytona.client import close_daytona_client
+    await close_daytona_client()
 
     await close_db()
     logger.info("Application shutdown complete")

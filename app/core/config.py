@@ -156,7 +156,7 @@ class Settings(BaseSettings):
         description="Project deletion check interval in seconds",
     )
     worker_health_monitor_interval: int = Field(
-        default=120,
+        default=600,
         alias="WORKER_HEALTH_MONITOR_INTERVAL",
         description="Health monitor check interval in seconds",
     )

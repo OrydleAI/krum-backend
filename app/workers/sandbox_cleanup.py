@@ -6,6 +6,7 @@ configured auto-stop interval and stops them via the Daytona API.
 Also retries deletion of sandboxes stuck in ``pending_deletion`` state.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +14,7 @@ from sqlalchemy import select
 
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.infrastructure.db.session import get_session_maker
-from app.infrastructure.daytona.client import get_daytona_client
+from app.infrastructure.daytona.client import get_async_daytona_client
 from app.workers.base import PeriodicWorker
 
 logger = logging.getLogger(__name__)
@@ -63,12 +64,13 @@ class SandboxCleanupWorker(PeriodicWorker):
             return
 
         logger.info("Found %d idle sandbox(es) to stop", len(idle_sandboxes))
-        daytona = get_daytona_client()
+        daytona = await get_async_daytona_client()
 
         for sb in idle_sandboxes:
             try:
-                sandbox = daytona.get_sandbox(sb.sandbox_id)
-                daytona.stop_sandbox(sandbox)
+                sandbox = await daytona.get(sb.sandbox_id)
+                await daytona.stop(sandbox, timeout=15.0)
+                
                 sb.sandbox_state = "stopped"
                 sb.updated_at = datetime.now(timezone.utc)
                 logger.info("Stopped idle sandbox %s (project %d)", sb.sandbox_id, sb.project_id)
@@ -104,14 +106,14 @@ class SandboxCleanupWorker(PeriodicWorker):
             return
 
         logger.info("Found %d sandbox(es) pending deletion", len(pending))
-        daytona = get_daytona_client()
+        daytona = await get_async_daytona_client()
         sandbox_repo = SandboxRepository(session)
         project_repo = ProjectRepository(session)
 
         for sb in pending:
             try:
-                sandbox = daytona.get_sandbox(sb.sandbox_id)
-                daytona.delete_sandbox(sandbox)
+                sandbox = await daytona.get(sb.sandbox_id)
+                await daytona.delete(sandbox, timeout=15.0)
             except Exception as exc:
                 # If Daytona says not found, treat as already deleted
                 if "not found" not in str(exc).lower():

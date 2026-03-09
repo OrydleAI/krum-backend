@@ -29,7 +29,6 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.infrastructure.daytona.client import get_daytona_client, DaytonaClient
 from app.domain.projects.exceptions import SandboxNotFoundError
 from app.services.sandbox_service import SandboxService
 
@@ -102,14 +101,6 @@ class SyncToolsService:
     def __init__(self, db: AsyncSession):
         self.db = db
         self._sandbox_service = SandboxService(db)
-        self._daytona: Optional[DaytonaClient] = None
-    
-    @property
-    def daytona(self) -> DaytonaClient:
-        """Lazy-load Daytona client."""
-        if self._daytona is None:
-            self._daytona = get_daytona_client()
-        return self._daytona
     
     async def _get_sandbox(self, project_id: int):
         """
@@ -549,7 +540,6 @@ class SyncToolsService:
         Returns:
             List of FileDownloadResponse dicts
         """
-        import asyncio
         import base64
         from daytona import FileDownloadRequest
         
@@ -565,16 +555,11 @@ class SyncToolsService:
             # Map absolute paths back to original requested paths
             path_mapping = {full: orig for full, orig in zip(full_paths, paths)}
             
-            def _batch_download():
-                """Sync wrapper for Daytona batch download."""
-                # Use Daytona's native batch download API
-                download_requests = [
-                    FileDownloadRequest(source=path) for path in full_paths
-                ]
-                return sandbox.fs.download_files(download_requests)
-            
-            # Execute batch download in thread to avoid blocking
-            daytona_responses = await asyncio.to_thread(_batch_download)
+            # Use wrapped async method
+            download_requests = [
+                FileDownloadRequest(source=path) for path in full_paths
+            ]
+            daytona_responses = await self._sandbox_service.daytona_repo.download_files_batch(sandbox, download_requests)
             
             # Convert to our response format with base64 encoding
             # Map resp.source (absolute) back to original requested path
@@ -626,7 +611,6 @@ class SyncToolsService:
         Returns:
             List of FileUploadResponse dicts
         """
-        import asyncio
         import base64
         import binascii
         from daytona import FileUpload
@@ -655,18 +639,12 @@ class SyncToolsService:
                         "error": f"Invalid base64 encoding: {str(e)}",
                     })
             
-            def _batch_upload():
-                """Sync wrapper for Daytona batch upload."""
-                # Use Daytona's native batch upload API
+            if decoded_files:
                 upload_requests = [
                     FileUpload(source=content, destination=full_path)
                     for full_path, content, _ in decoded_files
                 ]
-                sandbox.fs.upload_files(upload_requests)
-            
-            # Execute batch upload in thread if we have valid files
-            if decoded_files:
-                await asyncio.to_thread(_batch_upload)
+                await self._sandbox_service.daytona_repo.upload_files_batch(sandbox, upload_requests)
                 logger.info("[upload_files] Uploaded %d files", len(decoded_files))
             
             return results
@@ -697,24 +675,16 @@ class SyncToolsService:
         Returns:
             ExecuteResponse dict with output, exit_code, truncated
         """
-        import asyncio
-        
         try:
             sandbox = await self._get_sandbox(project_id)
             work_dir = _get_work_dir()
             
-            def _execute_sync():
-                """Sync wrapper for Daytona process.exec."""
-                # Execute with working directory set directly
-                result = sandbox.process.exec(
-                    command, 
-                    cwd=work_dir,
-                    timeout=30 * 60
-                )
-                return result
-            
-            # Execute in thread to avoid blocking (Daytona SDK is sync)
-            result = await asyncio.to_thread(_execute_sync)
+            result = await self._sandbox_service.daytona_repo.execute_process(
+                sandbox,
+                command,
+                cwd=work_dir,
+                timeout=30 * 60
+            )
             
             # Daytona combines stdout/stderr in result.result
             # Per deepagents_cli/integrations/daytona.py line 59

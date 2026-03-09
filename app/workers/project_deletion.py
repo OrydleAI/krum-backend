@@ -6,6 +6,7 @@ sandbox resources.  Runs periodically and tears down Daytona sandboxes
 for deleted projects, then cleans up the sandbox DB records.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -14,7 +15,7 @@ from sqlalchemy import select
 from app.infrastructure.db.models.project import ProjectModel
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.infrastructure.db.session import get_session_maker
-from app.infrastructure.daytona.client import get_daytona_client
+from app.infrastructure.daytona.client import get_async_daytona_client
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
 from app.workers.base import PeriodicWorker
@@ -57,7 +58,7 @@ class ProjectDeletionWorker(PeriodicWorker):
             return
 
         logger.info("Found %d deleted project(s) with orphan sandboxes", len(projects))
-        daytona = get_daytona_client()
+        daytona = await get_async_daytona_client()
         project_repo = ProjectRepository(session)
         sandbox_repo = SandboxRepository(session)
 
@@ -71,8 +72,8 @@ class ProjectDeletionWorker(PeriodicWorker):
 
             # Try to delete from Daytona
             try:
-                sandbox = daytona.get_sandbox(sandbox_record.sandbox_id)
-                daytona.delete_sandbox(sandbox)
+                sandbox = await daytona.get(sandbox_record.sandbox_id)
+                await daytona.delete(sandbox, timeout=15.0)
             except Exception as exc:
                 if "not found" not in str(exc).lower():
                     logger.warning(

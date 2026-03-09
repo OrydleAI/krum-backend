@@ -18,7 +18,6 @@ from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
 )
-from app.infrastructure.daytona.client import get_daytona_client, DaytonaClient
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
@@ -249,15 +248,7 @@ class SandboxService:
         self.db = db
         self.project_repo = ProjectRepository(db)
         self.sandbox_repo = SandboxRepository(db)
-        self._daytona: Optional[DaytonaClient] = None
         self.daytona_repo = DaytonaRepository()
-
-    @property
-    def daytona(self) -> DaytonaClient:
-        """Lazy-load Daytona client (for backwards compatibility)."""
-        if self._daytona is None:
-            self._daytona = get_daytona_client()
-        return self._daytona
 
     async def create_sandbox_for_project(
         self,
