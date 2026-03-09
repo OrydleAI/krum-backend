@@ -37,11 +37,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # --- STARTUP ---
     logger.info("Starting up KRUM Backend...")
     await init_db()
+
+    from app.workers import start_workers
+    start_workers()
+
     logger.info("Application startup complete")
 
     yield
 
     # --- SHUTDOWN ---
     logger.info("Shutting down KRUM Backend...")
+
+    from app.workers import stop_workers
+    await stop_workers()
+
     await close_db()
     logger.info("Application shutdown complete")

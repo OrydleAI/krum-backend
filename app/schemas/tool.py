@@ -194,3 +194,9 @@ class ExecuteRequest(BaseModel):
     """Request for shell command execution."""
     
     command: str = Field(..., description="Shell command to execute")
+
+
+class ArchCanvasFromAgentRequest(BaseModel):
+    """Request for agent-driven arch canvas update (Mermaid C4 already converted to WorkflowJSON)."""
+
+    arch_canvas_data: Dict[str, Any] = Field(..., description="WorkflowJSON payload from the agent")

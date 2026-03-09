@@ -13,15 +13,14 @@ dependencies = [
     "pydantic-settings>=2.1.0",
     "python-dotenv>=1.0.0",
     "python-multipart>=0.0.6",
-    "python-jose[cryptography]>=3.3.0",
-    "passlib[bcrypt]>=1.7.4",
     "alembic>=1.13.1",
-    "httpx>=0.26.0",
     "daytona>=0.11.0",
+    "redis>=5.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "httpx>=0.26.0",
     "pytest>=7.4.3",
     "pytest-asyncio>=0.23.3",
     "pytest-cov>=4.1.0",

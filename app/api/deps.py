@@ -2,15 +2,44 @@
 FastAPI dependencies for cross-cutting concerns.
 """
 
+import hmac
 from typing import Annotated, Optional
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.infrastructure.db.session import get_db_session
 from app.infrastructure.db.models.user import UserModel
 
 DBSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+async def verify_service_key(
+    x_service_key: Annotated[Optional[str], Header(alias="X-Service-Key")] = None,
+) -> None:
+    """Validate that the request carries a valid service-to-service key.
+
+    Used to protect internal endpoints (e.g. /tools/) that should only be
+    called by trusted backend services like krum-langgraph.
+    """
+    expected = get_settings().langgraph_service_key
+
+    # In development, skip auth if no key is configured
+    if not expected:
+        return
+
+    if not x_service_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing X-Service-Key header",
+        )
+
+    if not hmac.compare_digest(x_service_key, expected):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid service key",
+        )
 
 
 async def get_current_user_from_headers(

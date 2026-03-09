@@ -9,6 +9,10 @@ from app.infrastructure.db.models.project import ProjectModel
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.infrastructure.db.models.project_thread import ProjectThreadModel
 from app.infrastructure.db.models.session import SessionModel
+from app.infrastructure.db.models.terminal_session import (
+    TerminalEventModel,
+    TerminalSessionModel,
+)
 from app.infrastructure.db.models.user import UserModel
 from app.infrastructure.db.models.verification_token import VerificationTokenModel
 
@@ -20,4 +24,6 @@ __all__ = [
     "ProjectModel",
     "ProjectThreadModel",
     "ProjectSandboxModel",
+    "TerminalSessionModel",
+    "TerminalEventModel",
 ]

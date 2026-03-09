@@ -16,7 +16,6 @@ from daytona import (
     Daytona,
     DaytonaConfig,
     CreateSandboxFromSnapshotParams,
-    Resources,
     Sandbox,
 )
 
@@ -90,30 +89,21 @@ class DaytonaClient:
         """
         settings = get_settings()
 
-        # Build resource configuration
-        resource_config = None
-        if resources:
-            resource_config = Resources(
-                cpu=resources.get("cpu", 2),
-                memory=resources.get("memory", 4),
-                disk=resources.get("disk", 20),
-            )
-
         # Create sandbox parameters
+        # Note: Resources are not supported in CreateSandboxFromSnapshotParams (SDK v0.148+)
         params = CreateSandboxFromSnapshotParams(
             snapshot=settings.daytona_default_snapshot or None,
             labels={
                 "projectId": str(project_id),
                 "createdBy": "krum-ai",
             },
-            auto_stop_interval=60,  # 60 minutes of inactivity
+            auto_stop_interval=settings.daytona_auto_stop_interval,
             auto_archive_interval=7 * 24 * 60,  # 7 days
             public=True,
-            resources=resource_config,
         )
 
         sandbox = self.client.create(params, timeout=timeout)
-        logger.info(f"✅ Sandbox created for project {project_id}: {sandbox.id}")
+        logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
 
         return sandbox
 
@@ -148,7 +138,7 @@ class DaytonaClient:
             )
             return sandbox
         except Exception as e:
-            logger.warning(f"No sandbox found for project {project_id}: {e}")
+            logger.warning("No sandbox found for project %s: %s", project_id, e)
             return None
 
     def list_sandboxes(
@@ -179,7 +169,7 @@ class DaytonaClient:
             timeout: Timeout in seconds (default: 60)
         """
         self.client.delete(sandbox, timeout=timeout)
-        logger.info(f"✅ Sandbox deleted: {sandbox.id}")
+        logger.info("Sandbox deleted: %s", sandbox.id)
 
     def start_sandbox(self, sandbox: Sandbox, timeout: float = 60) -> None:
         """
@@ -190,7 +180,7 @@ class DaytonaClient:
             timeout: Timeout in seconds (default: 60)
         """
         self.client.start(sandbox, timeout=timeout)
-        logger.info(f"✅ Sandbox started: {sandbox.id}")
+        logger.info("Sandbox started: %s", sandbox.id)
 
     def stop_sandbox(self, sandbox: Sandbox, timeout: float = 60) -> None:
         """
@@ -201,7 +191,7 @@ class DaytonaClient:
             timeout: Timeout in seconds (default: 60)
         """
         self.client.stop(sandbox, timeout=timeout)
-        logger.info(f"✅ Sandbox stopped: {sandbox.id}")
+        logger.info("Sandbox stopped: %s", sandbox.id)
 
 
 # Global client instance getter

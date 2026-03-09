@@ -2,7 +2,7 @@
 Project repository for data access operations.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import func, select, update
@@ -29,8 +29,8 @@ class ProjectRepository:
             name=name,
             description=description,
             status="active",
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
         self.db.add(project)
         await self.db.flush()
@@ -38,7 +38,7 @@ class ProjectRepository:
         return project
 
     async def get_by_id(
-        self, project_id: int, user_id: Optional[int] = None
+        self, project_id: int, user_id: Optional[int] = None, *, for_update: bool = False
     ) -> Optional[ProjectModel]:
         """
         Get project by ID.
@@ -46,11 +46,15 @@ class ProjectRepository:
         Args:
             project_id: Project ID
             user_id: Optional user ID for ownership check
+            for_update: If True, acquire a row-level lock (SELECT FOR UPDATE)
         """
         query = select(ProjectModel).where(ProjectModel.id == project_id)
         
         if user_id is not None:
             query = query.where(ProjectModel.user_id == user_id)
+        
+        if for_update:
+            query = query.with_for_update()
         
         result = await self.db.execute(query)
         return result.scalar_one_or_none()
@@ -138,14 +142,13 @@ class ProjectRepository:
         self, project_id: int, data: dict
     ) -> Optional[ProjectModel]:
         """Update project fields."""
-        data["updated_at"] = datetime.utcnow()
+        data["updated_at"] = datetime.now(timezone.utc)
         
         await self.db.execute(
             update(ProjectModel)
             .where(ProjectModel.id == project_id)
             .values(**data)
         )
-        await self.db.commit()
         
         return await self.get_by_id(project_id)
 
@@ -165,7 +168,7 @@ class ProjectRepository:
             .values(
                 arch_canvas_data=arch_canvas_data,
                 arch_canvas_version=ProjectModel.arch_canvas_version + 1,
-                updated_at=datetime.utcnow(),
+                updated_at=datetime.now(timezone.utc),
             )
             .returning(ProjectModel.id)
         )
@@ -181,14 +184,39 @@ class ProjectRepository:
         )
         return refreshed_result.scalar_one_or_none()
 
+    async def force_update_arch_canvas(
+        self,
+        project_id: int,
+        arch_canvas_data: dict[str, Any],
+    ) -> Optional[ProjectModel]:
+        """Force-update arch canvas without user_id or version check (agent use only)."""
+        result = await self.db.execute(
+            update(ProjectModel)
+            .where(ProjectModel.id == project_id)
+            .values(
+                arch_canvas_data=arch_canvas_data,
+                arch_canvas_version=ProjectModel.arch_canvas_version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .returning(ProjectModel.id)
+        )
+        updated_id = result.scalar_one_or_none()
+        if updated_id is None:
+            return None
+        refreshed = await self.db.execute(
+            select(ProjectModel)
+            .where(ProjectModel.id == updated_id)
+            .execution_options(populate_existing=True)
+        )
+        return refreshed.scalar_one_or_none()
+
     async def soft_delete(self, project_id: int) -> bool:
         """Soft delete a project by setting status to 'deleted'."""
         result = await self.db.execute(
             update(ProjectModel)
             .where(ProjectModel.id == project_id)
-            .values(status="deleted", updated_at=datetime.utcnow())
+            .values(status="deleted", updated_at=datetime.now(timezone.utc))
         )
-        await self.db.commit()
         return result.rowcount > 0
 
     async def update_latest_thread(
@@ -200,7 +228,7 @@ class ProjectRepository:
             .where(ProjectModel.id == project_id)
             .values(
                 latest_thread_id=langgraph_thread_id,
-                updated_at=datetime.utcnow(),
+                updated_at=datetime.now(timezone.utc),
             )
         )
 
@@ -211,6 +239,6 @@ class ProjectRepository:
             .where(ProjectModel.id == project_id)
             .values(
                 langgraph_thread_count=ProjectModel.langgraph_thread_count + 1,
-                updated_at=datetime.utcnow(),
+                updated_at=datetime.now(timezone.utc),
             )
         )

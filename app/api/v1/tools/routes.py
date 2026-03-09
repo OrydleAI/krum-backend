@@ -39,6 +39,7 @@ from app.schemas.tool import (
     FileUploadItem,
     ExecuteRequest,
     ExecuteResponse,
+    ArchCanvasFromAgentRequest,
 )
 from app.services.tools import SyncToolsService, get_sandbox_cache
 
@@ -169,24 +170,24 @@ async def execute_tool(
     
     # Execute tool
     try:
-        logger.info(f"Executing tool {tool_name} for project {project_id}")
+        logger.info("Executing tool %s for project %s", tool_name, project_id)
         result = await tool_method(project_id=project_id, **validated_params.model_dump())
         return ToolResponse(**result)
         
     except SandboxNotFoundError as e:
-        logger.error(f"Sandbox not found for project {project_id}: {e}")
+        logger.error("Sandbox not found for project %s: %s", project_id, e)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No sandbox found for project {project_id}. Create one first.",
         )
     except ProjectNotFoundError as e:
-        logger.error(f"Project not found: {e}")
+        logger.error("Project not found: %s", e)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e),
         )
     except Exception as e:
-        logger.exception(f"Tool execution failed: {e}")
+        logger.exception("Tool execution failed: %s", e)
         return ToolResponse(
             success=False,
             error=f"Tool execution failed: {str(e)}",
@@ -395,7 +396,7 @@ async def batch_download_files(
         results = await service.download_files(project_id=project_id, paths=request.paths)
         return [FileDownloadResponse(**r) for r in results]
     except Exception as e:
-        logger.exception(f"Batch download failed: {e}")
+        logger.exception("Batch download failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Batch download failed: {str(e)}",
@@ -424,7 +425,7 @@ async def batch_upload_files(
         results = await service.upload_files(project_id=project_id, files=file_items)
         return [FileUploadResponse(**r) for r in results]
     except Exception as e:
-        logger.exception(f"Batch upload failed: {e}")
+        logger.exception("Batch upload failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Batch upload failed: {str(e)}",
@@ -452,7 +453,7 @@ async def execute_command(
         result = await service.execute(project_id=project_id, command=request.command)
         return ExecuteResponse(**result)
     except Exception as e:
-        logger.exception(f"Execute failed: {e}")
+        logger.exception("Execute failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Execute failed: {str(e)}",
@@ -482,3 +483,54 @@ async def invalidate_cache(project_id: int):
     cache = get_sandbox_cache()
     cache.invalidate(project_id)
     return {"message": f"Cache invalidated for project {project_id}"}
+
+
+# =============================================================================
+# Architecture Canvas (Agent-driven)
+# =============================================================================
+
+@router.post(
+    "/{project_id}/update_arch_canvas",
+    summary="Update architecture canvas from agent (with smart merge)",
+)
+async def update_arch_canvas_from_agent(
+    project_id: int,
+    request: ArchCanvasFromAgentRequest,
+    db: DBSessionDep,
+):
+    """Merge agent-generated WorkflowJSON into the project's arch canvas."""
+    from app.repositories.project_repository import ProjectRepository
+    from app.services.arch_normalization import normalize_arch_canvas_data
+    from app.services.arch_merge import merge_arch_canvas
+
+    repo = ProjectRepository(db)
+    project = await repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+
+    current_canvas = normalize_arch_canvas_data(project.arch_canvas_data)
+    incoming_canvas = normalize_arch_canvas_data(request.arch_canvas_data)
+    merged = merge_arch_canvas(current_canvas, incoming_canvas)
+
+    # Extract merge metadata before persisting
+    merge_meta = merged.pop("_merge_meta", {})
+
+    updated = await repo.force_update_arch_canvas(project_id, merged)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update canvas")
+
+    await db.commit()
+
+    # Build stats from merge_meta (nodes_added, nodes_removed, nodes_updated)
+    stats = {
+        k: v for k, v in merge_meta.items()
+        if k not in ("strategy", "similarity")
+    }
+
+    return {
+        "success": True,
+        "new_version": updated.arch_canvas_version,
+        "merge_strategy": merge_meta.get("strategy", "unknown"),
+        "similarity": merge_meta.get("similarity", 0.0),
+        "stats": stats,
+    }

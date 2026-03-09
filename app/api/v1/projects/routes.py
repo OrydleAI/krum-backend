@@ -303,3 +303,29 @@ async def update_latest_thread(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ThreadNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.patch(
+    "/{project_id}/threads/{langgraph_thread_id}/activity",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Touch thread activity",
+    description="Update a thread's last_message_at timestamp to now.",
+)
+async def touch_thread_activity(
+    project_id: int,
+    langgraph_thread_id: str,
+    current_user: CurrentUser,
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    """Touch a thread's last_message_at so it sorts to the top."""
+    try:
+        thread_service = ThreadService(db)
+        await thread_service.touch_thread_activity(
+            project_id=project_id,
+            user_id=current_user.id,
+            langgraph_thread_id=langgraph_thread_id,
+        )
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ThreadNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -62,9 +62,21 @@ class Settings(BaseSettings):
 
     # Security
     secret_key: str = Field(
-        default="change-me-in-production-use-openssl-rand-hex-32",
         alias="SECRET_KEY",
+        description="Secret key for signing tokens. Generate with: openssl rand -hex 32",
     )
+
+    @field_validator("secret_key", mode="before")
+    @classmethod
+    def validate_secret_key(cls, v: str | None) -> str:
+        """Ensure SECRET_KEY is explicitly set and not the old insecure default."""
+        insecure = "change-me-in-production-use-openssl-rand-hex-32"
+        if not v or v == insecure:
+            raise ValueError(
+                "SECRET_KEY environment variable is required. "
+                "Generate a secure key with: openssl rand -hex 32"
+            )
+        return v
     access_token_expire_minutes: int = Field(
         default=30, alias="ACCESS_TOKEN_EXPIRE_MINUTES"
     )
@@ -73,8 +85,22 @@ class Settings(BaseSettings):
     )
     algorithm: str = Field(default="HS256", alias="ALGORITHM")
 
+    # Service-to-Service Auth
+    langgraph_service_key: str = Field(
+        default="",
+        alias="LANGGRAPH_SERVICE_KEY",
+        description="Shared secret for LangGraph-to-Backend service auth. Required in production.",
+    )
+
     # Frontend
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
+
+    # Redis
+    redis_url: str = Field(
+        default="",
+        alias="REDIS_URL",
+        description="Redis URL for shared caching. Empty string disables Redis (falls back to in-memory).",
+    )
 
     # Daytona
     daytona_api_key: str = Field(
@@ -106,6 +132,43 @@ class Settings(BaseSettings):
         default="/home/krum",
         alias="SANDBOX_WORK_DIR",
         description="Working directory to create in sandbox",
+    )
+
+    # Workers
+    worker_enabled: bool = Field(
+        default=True,
+        alias="WORKER_ENABLED",
+        description="Enable background workers",
+    )
+    worker_sandbox_cleanup_interval: int = Field(
+        default=300,
+        alias="WORKER_SANDBOX_CLEANUP_INTERVAL",
+        description="Sandbox cleanup check interval in seconds",
+    )
+    worker_sandbox_idle_timeout: int = Field(
+        default=60,
+        alias="WORKER_SANDBOX_IDLE_TIMEOUT",
+        description="Minutes of inactivity before a sandbox is stopped",
+    )
+    worker_project_deletion_interval: int = Field(
+        default=60,
+        alias="WORKER_PROJECT_DELETION_INTERVAL",
+        description="Project deletion check interval in seconds",
+    )
+    worker_health_monitor_interval: int = Field(
+        default=120,
+        alias="WORKER_HEALTH_MONITOR_INTERVAL",
+        description="Health monitor check interval in seconds",
+    )
+    worker_max_retries: int = Field(
+        default=3,
+        alias="WORKER_MAX_RETRIES",
+        description="Max consecutive retries before backing off",
+    )
+    worker_retry_delay: int = Field(
+        default=30,
+        alias="WORKER_RETRY_DELAY",
+        description="Base retry delay in seconds (multiplied by attempt number)",
     )
     
     @field_validator("cors_origins", mode="before")

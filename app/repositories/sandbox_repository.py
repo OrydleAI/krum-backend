@@ -2,7 +2,7 @@
 Sandbox repository for data access operations.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select, update
@@ -34,9 +34,9 @@ class SandboxRepository:
             resources=resources or {"cpu": 2, "memory": 4, "disk": 20},
             workspace_path=workspace_path,
             auto_stop_minutes=auto_stop_minutes,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
-            last_accessed_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            last_accessed_at=datetime.now(timezone.utc),
         )
         self.db.add(sandbox)
         await self.db.flush()
@@ -65,13 +65,33 @@ class SandboxRepository:
         )
         return result.scalar_one_or_none()
 
+    async def update(
+        self, sandbox_id: str, data: dict
+    ) -> Optional[ProjectSandboxModel]:
+        """Update sandbox fields by sandbox_id.
+
+        Args:
+            sandbox_id: Daytona sandbox ID.
+            data: Dictionary of fields to update.
+
+        Returns:
+            Updated sandbox record, or None if not found.
+        """
+        data["updated_at"] = datetime.now(timezone.utc)
+        await self.db.execute(
+            update(ProjectSandboxModel)
+            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .values(**data)
+        )
+        return await self.get_by_sandbox_id(sandbox_id)
+
     async def update_state(
         self, sandbox_id: str, state: str, error_message: Optional[str] = None
     ) -> None:
         """Update sandbox state."""
         values = {
             "sandbox_state": state,
-            "updated_at": datetime.utcnow(),
+            "updated_at": datetime.now(timezone.utc),
         }
         if error_message:
             values["error_message"] = error_message
@@ -88,8 +108,8 @@ class SandboxRepository:
             update(ProjectSandboxModel)
             .where(ProjectSandboxModel.sandbox_id == sandbox_id)
             .values(
-                last_accessed_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                last_accessed_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
             )
         )
 
@@ -114,8 +134,8 @@ class SandboxRepository:
             .where(ProjectSandboxModel.sandbox_id == sandbox_id)
             .values(
                 sandbox_state=state,
-                state_checked_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                state_checked_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
             )
         )
 
@@ -126,10 +146,10 @@ class SandboxRepository:
             .where(ProjectSandboxModel.sandbox_id == sandbox_id)
             .values(
                 failure_count=ProjectSandboxModel.failure_count + 1,
-                last_failure_at=datetime.utcnow(),
+                last_failure_at=datetime.now(timezone.utc),
                 sandbox_state="failed",
-                state_checked_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
+                state_checked_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
             )
         )
 
@@ -141,6 +161,6 @@ class SandboxRepository:
             .values(
                 failure_count=0,
                 last_failure_at=None,
-                updated_at=datetime.utcnow(),
+                updated_at=datetime.now(timezone.utc),
             )
         )

@@ -7,12 +7,13 @@ file system operations, command execution, and state management.
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Dict, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
@@ -37,74 +38,165 @@ SANDBOX_START_TIMEOUT = 300  # 5 minutes hard cap for sandbox start
 LOCK_TTL = 900  # 15 minutes for lock cleanup
 
 
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Ensure a datetime is timezone-aware (UTC).
+    
+    asyncpg returns offset-naive datetimes from PostgreSQL timestamptz columns.
+    This helper attaches UTC tzinfo so subtraction with datetime.now(timezone.utc) works.
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 # =============================================================================
 # Sandbox ID Cache (Class-level, shared across instances)
 # =============================================================================
 
 class _SandboxCacheEntry:
-    """Cache entry with TTL tracking."""
+    """Cache entry with TTL tracking (used by in-memory fallback)."""
     
-    def __init__(self, sandbox_id: str, ttl_seconds: int = 300):
+    def __init__(self, sandbox_id: str, ttl_seconds: int = 30):
         self.sandbox_id = sandbox_id
-        self.expires_at = datetime.utcnow() + timedelta(seconds=ttl_seconds)
+        self.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
     
     def is_expired(self) -> bool:
-        return datetime.utcnow() > self.expires_at
+        return datetime.now(timezone.utc) > self.expires_at
 
 
 class _SandboxCache:
     """
-    In-memory TTL cache for project_id → sandbox_id mappings.
+    TTL cache for project_id → sandbox_id mappings.
+    
+    Uses Redis when REDIS_URL is configured (multi-worker safe),
+    falls back to process-local dict when Redis is unavailable.
     
     Reduces DB lookups during repeated tool calls from LangGraph agents.
     Thread-safe for use in async FastAPI context.
     """
     
-    def __init__(self, ttl_seconds: int = 300):
+    _REDIS_KEY_PREFIX = "krum:sandbox_cache:"
+    
+    def __init__(self, ttl_seconds: int = SANDBOX_STATE_CACHE_TTL):
+        self._ttl_seconds = ttl_seconds
+        self._redis = None
+        self._redis_available = False
+        
+        # In-memory fallback
         self._cache: Dict[int, _SandboxCacheEntry] = {}
         self._lock = Lock()
-        self._ttl_seconds = ttl_seconds
+        
+        # Try to connect to Redis
+        self._init_redis()
+    
+    def _init_redis(self) -> None:
+        """Attempt to connect to Redis. Falls back to in-memory on failure."""
+        redis_url = get_settings().redis_url
+        if not redis_url:
+            logger.info("REDIS_URL not configured — using in-memory sandbox cache (single-worker only)")
+            return
+        
+        try:
+            import redis
+            self._redis = redis.from_url(
+                redis_url,
+                decode_responses=True,
+                socket_connect_timeout=3,
+                socket_timeout=2,
+                retry_on_timeout=True,
+            )
+            self._redis.ping()
+            self._redis_available = True
+            logger.info("Sandbox cache: Redis connected — multi-worker cache active")
+        except Exception as exc:
+            logger.warning("Redis unavailable (%s), falling back to in-memory sandbox cache", exc)
+            self._redis = None
+            self._redis_available = False
+    
+    def _redis_key(self, project_id: int) -> str:
+        return f"{self._REDIS_KEY_PREFIX}{project_id}"
     
     def get(self, project_id: int) -> Optional[str]:
         """Get cached sandbox_id, returns None if not found or expired."""
+        if self._redis_available:
+            try:
+                val = self._redis.get(self._redis_key(project_id))
+                return val  # None if expired/missing (Redis TTL handles expiry)
+            except Exception as exc:
+                logger.warning("Redis GET failed (%s), falling back to memory", exc)
+        
+        # In-memory fallback
         with self._lock:
             entry = self._cache.get(project_id)
             if entry and not entry.is_expired():
                 return entry.sandbox_id
             elif entry:
-                # Clean up expired entry
                 del self._cache[project_id]
             return None
     
     def set(self, project_id: int, sandbox_id: str) -> None:
         """Cache a sandbox_id for a project."""
+        if self._redis_available:
+            try:
+                self._redis.setex(self._redis_key(project_id), self._ttl_seconds, sandbox_id)
+                return
+            except Exception as exc:
+                logger.warning("Redis SET failed (%s), falling back to memory", exc)
+        
         with self._lock:
             self._cache[project_id] = _SandboxCacheEntry(sandbox_id, self._ttl_seconds)
     
     def invalidate(self, project_id: int) -> None:
         """Invalidate cache entry for a project."""
+        if self._redis_available:
+            try:
+                self._redis.delete(self._redis_key(project_id))
+            except Exception as exc:
+                logger.warning("Redis DELETE failed (%s)", exc)
+        
+        # Always clear in-memory too (may have stale fallback entry)
         with self._lock:
             self._cache.pop(project_id, None)
     
     def invalidate_all(self) -> None:
         """Clear entire cache."""
+        if self._redis_available:
+            try:
+                keys = self._redis.keys(f"{self._REDIS_KEY_PREFIX}*")
+                if keys:
+                    self._redis.delete(*keys)
+            except Exception as exc:
+                logger.warning("Redis bulk DELETE failed (%s)", exc)
+        
         with self._lock:
             self._cache.clear()
     
     def get_stats(self) -> dict:
         """Get cache statistics."""
+        stats: dict = {"ttl_seconds": self._ttl_seconds, "backend": "redis" if self._redis_available else "memory"}
+        
+        if self._redis_available:
+            try:
+                keys = self._redis.keys(f"{self._REDIS_KEY_PREFIX}*")
+                stats["total_entries"] = len(keys)
+                stats["valid_entries"] = len(keys)  # Redis auto-expires
+                stats["expired_entries"] = 0
+                return stats
+            except Exception as exc:
+                logger.warning("Redis KEYS failed (%s), reporting memory stats", exc)
+        
         with self._lock:
             valid = sum(1 for e in self._cache.values() if not e.is_expired())
-            return {
-                "total_entries": len(self._cache),
-                "valid_entries": valid,
-                "expired_entries": len(self._cache) - valid,
-                "ttl_seconds": self._ttl_seconds,
-            }
+            stats["total_entries"] = len(self._cache)
+            stats["valid_entries"] = valid
+            stats["expired_entries"] = len(self._cache) - valid
+        return stats
 
 
 # Global cache instance (shared across all SandboxService instances)
-_sandbox_cache = _SandboxCache(ttl_seconds=300)
+_sandbox_cache = _SandboxCache(ttl_seconds=SANDBOX_STATE_CACHE_TTL)
 
 
 # =============================================================================
@@ -124,7 +216,7 @@ async def _get_start_lock(project_id: int) -> asyncio.Lock:
     """
     async with _locks_lock:
         # Cleanup old locks
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         to_remove = [
             pid
             for pid, last_used in _lock_metadata.items()
@@ -135,7 +227,7 @@ async def _get_start_lock(project_id: int) -> asyncio.Lock:
         for pid in to_remove:
             del _start_locks[pid]
             del _lock_metadata[pid]
-            logger.debug(f"Cleaned up lock for project {pid}")
+            logger.debug("Cleaned up lock for project %s", pid)
 
         # Get or create lock
         if project_id not in _start_locks:
@@ -195,7 +287,7 @@ class SandboxService:
         # Check if sandbox already exists
         existing = await self.sandbox_repo.get_by_project_id(project_id)
         if existing:
-            logger.info(f"Sandbox already exists for project {project_id}")
+            logger.info("Sandbox already exists for project %s", project_id)
             return existing
 
         try:
@@ -220,20 +312,20 @@ class SandboxService:
                         timeout=10
                     )
                     if result["exit_code"] == 0:
-                        logger.info(f"✅ Created working directory: {settings.sandbox_work_dir}")
+                        logger.info("Created working directory: %s", settings.sandbox_work_dir)
                         break
                     else:
                         raise Exception(f"mkdir failed with exit code {result['exit_code']}: {result['result']}")
                 except Exception as e:
                     if attempt < max_retries - 1:
-                        logger.warning(f"⚠️ Attempt {attempt + 1}/{max_retries} failed to create {settings.sandbox_work_dir}: {e}")
+                        logger.warning("Attempt %d/%d failed to create %s: %s", attempt + 1, max_retries, settings.sandbox_work_dir, e)
                         await asyncio.sleep(retry_delay)  # Use asyncio.sleep, not time.sleep
                     else:
-                        logger.error(f"❌ Failed to create working directory after {max_retries} attempts: {e}")
+                        logger.error("Failed to create working directory after %d attempts: %s", max_retries, e)
                         # Delete the sandbox since directory creation failed
                         try:
                             await self.daytona_repo.delete_sandbox(sandbox)
-                            logger.info(f"Cleaned up sandbox {sandbox.id} due to directory creation failure")
+                            logger.info("Cleaned up sandbox %s due to directory creation failure", sandbox.id)
                         except:
                             pass
                         raise Exception(f"Failed to create working directory: {e}")
@@ -253,11 +345,11 @@ class SandboxService:
             )
 
             await self.db.commit()
-            logger.info(f"✅ Sandbox created for project {project_id}: {sandbox.id}")
+            logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
             return sandbox_record
 
         except Exception as e:
-            logger.error(f"❌ Failed to create sandbox for project {project_id}: {e}")
+            logger.error("Failed to create sandbox for project %s: %s", project_id, e)
             # Store error state but don't raise - let frontend handle gracefully
             sandbox_record = await self.sandbox_repo.create(
                 project_id=project_id,
@@ -354,11 +446,11 @@ class SandboxService:
         # Check cache first
         cached_id = _sandbox_cache.get(project_id)
         if cached_id:
-            logger.debug(f"Cache hit for project {project_id}: {cached_id}")
+            logger.debug("Cache hit for project %s: %s", project_id, cached_id)
             return cached_id
         
         # Cache miss - fetch from database
-        logger.debug(f"Cache miss for project {project_id}, fetching from DB")
+        logger.debug("Cache miss for project %s, fetching from DB", project_id)
         sandbox = await self.sandbox_repo.get_by_project_id(project_id)
         
         if not sandbox:
@@ -366,7 +458,7 @@ class SandboxService:
         
         # Store in cache
         _sandbox_cache.set(project_id, sandbox.sandbox_id)
-        logger.info(f"Cached sandbox_id for project {project_id}: {sandbox.sandbox_id}")
+        logger.info("Cached sandbox_id for project %s: %s", project_id, sandbox.sandbox_id)
         
         return sandbox.sandbox_id
 
@@ -381,7 +473,7 @@ class SandboxService:
         """
         if project_id:
             _sandbox_cache.invalidate(project_id)
-            logger.info(f"Invalidated sandbox cache for project {project_id}")
+            logger.info("Invalidated sandbox cache for project %s", project_id)
         else:
             _sandbox_cache.invalidate_all()
             logger.info("Invalidated all sandbox cache entries")
@@ -424,7 +516,7 @@ class SandboxService:
         if sandbox_record.sandbox_state == "running":
             if sandbox_record.state_checked_at:
                 age = (
-                    datetime.utcnow() - sandbox_record.state_checked_at
+                    datetime.now(timezone.utc) - _ensure_utc(sandbox_record.state_checked_at)
                 ).total_seconds()
                 if age < SANDBOX_STATE_CACHE_TTL:
                     logger.debug(
@@ -449,7 +541,7 @@ class SandboxService:
             if sandbox_record.sandbox_state == "running":
                 if sandbox_record.state_checked_at:
                     age = (
-                        datetime.utcnow() - sandbox_record.state_checked_at
+                        datetime.now(timezone.utc) - _ensure_utc(sandbox_record.state_checked_at)
                     ).total_seconds()
                     if age < SANDBOX_STATE_CACHE_TTL:
                         logger.debug("Lock acquired but another request already started it")
@@ -501,10 +593,10 @@ class SandboxService:
                         sandbox_record.sandbox_id
                     )
                     await self.db.commit()
-                    logger.info(f"✅ Sandbox {sandbox_record.sandbox_id} is now running")
+                    logger.info("Sandbox %s is now running", sandbox_record.sandbox_id)
                     return sandbox_record
                 except Exception as e:
-                    logger.error(f"❌ Failed to start sandbox: {e}")
+                    logger.error("Failed to start sandbox: %s", e)
                     await self.sandbox_repo.increment_failure_count(
                         sandbox_record.sandbox_id
                     )
@@ -527,10 +619,10 @@ class SandboxService:
                 sandbox, timeout=SANDBOX_START_TIMEOUT
             )
         except TimeoutError as e:
-            logger.error(f"Sandbox start timeout: {e}")
+            logger.error("Sandbox start timeout: %s", e)
             raise
         except Exception as e:
-            logger.error(f"Sandbox start failed: {e}")
+            logger.error("Sandbox start failed: %s", e)
             raise TimeoutError(f"Sandbox did not start: {e}")
 
     async def _is_circuit_broken(
@@ -544,36 +636,40 @@ class SandboxService:
             return False
 
         time_since_failure = (
-            datetime.utcnow() - sandbox_record.last_failure_at
+            datetime.now(timezone.utc) - _ensure_utc(sandbox_record.last_failure_at)
         ).total_seconds()
 
         # Still in cooldown period
         if time_since_failure < CIRCUIT_BREAKER_COOLDOWN:
             logger.warning(
-                f"🔴 Circuit breaker active for sandbox {sandbox_record.sandbox_id} "
-                f"({sandbox_record.failure_count} failures)"
+                "Circuit breaker active for sandbox %s (%d failures)",
+                sandbox_record.sandbox_id,
+                sandbox_record.failure_count,
             )
             return True
 
         # Cooldown expired, reset
         logger.info(
-            f"🔄 Circuit breaker cooldown expired for sandbox {sandbox_record.sandbox_id}"
+            "Circuit breaker cooldown expired for sandbox %s",
+            sandbox_record.sandbox_id,
         )
         await self.sandbox_repo.reset_failure_count(sandbox_record.sandbox_id)
         await self.db.commit()
         return False
 
-    def _normalize_state(self, daytona_state: Optional[str]) -> str:
+    def _normalize_state(self, daytona_state) -> str:
         """
         Normalize Daytona state to canonical DB state.
         
-        Daytona uses: started, stopped, starting, etc.
+        Daytona uses: started, stopped, starting, etc. (SandboxState enum in SDK v0.148+)
         We normalize to: running, stopped, starting, error
         """
         if not daytona_state:
             return "unknown"
 
-        state = daytona_state.lower()
+        # Handle SandboxState enum from Daytona SDK v0.148+
+        state = daytona_state.value if hasattr(daytona_state, 'value') else str(daytona_state)
+        state = state.lower()
 
         # Map Daytona states to canonical states
         if state in ["started", "running"]:
@@ -585,7 +681,7 @@ class SandboxService:
         elif state in ["error", "failed"]:
             return "error"
         else:
-            logger.warning(f"Unknown Daytona state: {daytona_state}")
+            logger.warning("Unknown Daytona state: %s", daytona_state)
             return state
 
     async def start_sandbox(self, project_id: int, user_id: int) -> None:
@@ -602,22 +698,23 @@ class SandboxService:
         
         # Check current state to avoid duplicate start requests
         sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
-        current_state = (sandbox.state or "").lower()
+        raw_state = sandbox.state
+        current_state = (raw_state.value if hasattr(raw_state, 'value') else str(raw_state or '')).lower()
         
         # Skip if already running or starting
         if current_state in ["running", "started", "starting"]:
-            logger.info(f"Sandbox {sandbox_record.sandbox_id} already {current_state}, skipping start")
+            logger.info("Sandbox %s already %s, skipping start", sandbox_record.sandbox_id, current_state)
             return
         
         # Only start if stopped/idle/archived
         if current_state in ["stopped", "idle", "archived"]:
-            logger.info(f"🚀 Starting sandbox {sandbox_record.sandbox_id} (current state: {current_state})")
+            logger.info("Starting sandbox %s (current state: %s)", sandbox_record.sandbox_id, current_state)
             await self.daytona_repo.start_sandbox(sandbox)
             # Write 'running' not 'started' for cache consistency
             await self.sandbox_repo.update_state(sandbox_record.sandbox_id, "running")
             await self.db.commit()
         else:
-            logger.warning(f"Unexpected sandbox state '{current_state}' for {sandbox_record.sandbox_id}")
+            logger.warning("Unexpected sandbox state '%s' for %s", current_state, sandbox_record.sandbox_id)
 
     async def stop_sandbox(self, project_id: int, user_id: int) -> None:
         """
@@ -651,9 +748,9 @@ class SandboxService:
             sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
             await self.daytona_repo.delete_sandbox(sandbox)
             daytona_deleted = True
-            logger.info(f"✅ Sandbox deleted from Daytona: {sandbox_record.sandbox_id}")
+            logger.info("Sandbox deleted from Daytona: %s", sandbox_record.sandbox_id)
         except Exception as e:
-            logger.error(f"❌ Failed to delete sandbox from Daytona: {e}")
+            logger.error("Failed to delete sandbox from Daytona: %s", e)
             # Mark as pending deletion for retry later
             await self.sandbox_repo.update(sandbox_record.sandbox_id, {
                 "sandbox_state": "pending_deletion",
@@ -671,7 +768,7 @@ class SandboxService:
             # Then remove sandbox record from database
             await self.sandbox_repo.delete(sandbox_record.sandbox_id)
             await self.db.commit()
-            logger.info(f"✅ Sandbox record deleted from DB: {sandbox_record.sandbox_id}")
+            logger.info("Sandbox record deleted from DB: %s", sandbox_record.sandbox_id)
 
     # =========================================================================
     # File System Operations
@@ -914,7 +1011,7 @@ class SandboxService:
         return {
             "id": sandbox.id,
             "name": sandbox.name,
-            "state": sandbox.state,
+            "state": sandbox.state.value if hasattr(sandbox.state, 'value') else str(sandbox.state),
             "cpu": sandbox.cpu,
             "memory": sandbox.memory,
             "disk": sandbox.disk,

@@ -2,7 +2,7 @@
 Project model for user projects.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String
@@ -56,10 +56,10 @@ class ProjectModel(Base):
         String(50), nullable=False, default="active"
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=datetime.utcnow
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc)
     )
     latest_thread_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     langgraph_thread_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

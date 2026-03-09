@@ -2,7 +2,7 @@
 Thread repository for data access operations.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import func, select, update
@@ -30,8 +30,8 @@ class ThreadRepository:
             langgraph_thread_id=langgraph_thread_id,
             title=title or "New Conversation",
             is_latest=is_latest,
-            created_at=datetime.utcnow(),
-            last_message_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
+            last_message_at=datetime.now(timezone.utc),
         )
         self.db.add(thread)
         await self.db.flush()
@@ -135,5 +135,5 @@ class ThreadRepository:
         await self.db.execute(
             update(ProjectThreadModel)
             .where(ProjectThreadModel.id == thread_id)
-            .values(last_message_at=timestamp or datetime.utcnow())
+            .values(last_message_at=timestamp or datetime.now(timezone.utc))
         )

@@ -2,6 +2,7 @@
 KRUM Backend - FastAPI Application entry point.
 """
 
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse
 from app.api.v1 import router as v1_router
 from app.core.config import settings
 from app.core.lifespan import lifespan  # Import directly to avoid circular import
-from app.core.logging import get_logger, setup_logging
+from app.core.logging import get_logger, request_id_ctx, setup_logging
 
 setup_logging()
 logger = get_logger(__name__)
@@ -36,7 +37,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
     register_middleware(app)
 
-    logger.info(f"FastAPI application created (environment: {settings.environment})")
+    logger.info("FastAPI application created (environment: %s)", settings.environment)
     return app
 
 
@@ -66,7 +67,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         """Handle Pydantic validation errors."""
-        logger.warning(f"Validation error on {request.url}: {exc.errors()}")
+        logger.warning("Validation error on %s: %s", request.url, exc.errors())
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
@@ -82,7 +83,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         """Handle unexpected exceptions."""
         logger.error(
-            f"Unhandled exception on {request.url}: {exc}",
+            "Unhandled exception on %s: %s",
+            request.url,
+            exc,
             exc_info=True,
         )
 
@@ -111,12 +114,16 @@ def register_middleware(app: FastAPI) -> None:
     """Register custom middleware."""
 
     @app.middleware("http")
-    async def log_requests(request: Request, call_next: Any) -> Any:
-        """Log incoming requests."""
-        logger.info(f"{request.method} {request.url.path}")
+    async def request_id_middleware(request: Request, call_next: Any) -> Any:
+        """Generate X-Request-ID, set context var, log request/response."""
+        rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        request_id_ctx.set(rid)
+
+        logger.info("%s %s", request.method, request.url.path)
         response = await call_next(request)
+        response.headers["X-Request-ID"] = rid
         logger.info(
-            f"{request.method} {request.url.path} - Status: {response.status_code}"
+            "%s %s - Status: %s", request.method, request.url.path, response.status_code
         )
         return response
 

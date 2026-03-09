@@ -36,12 +36,12 @@ class UserRepository:
         Joins session table to find active user.
         """
         from app.infrastructure.db.models.session import SessionModel
-        from datetime import datetime
+        from datetime import datetime, timezone
 
         result = await self.db.execute(
             select(UserModel)
             .join(SessionModel, SessionModel.user_id == UserModel.id)
             .where(SessionModel.session_token == session_token)
-            .where(SessionModel.expires > datetime.utcnow())
+            .where(SessionModel.expires > datetime.now(timezone.utc))
         )
         return result.scalar_one_or_none()

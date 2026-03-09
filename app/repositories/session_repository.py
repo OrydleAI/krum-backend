@@ -2,7 +2,7 @@
 Session repository for session data access.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
@@ -30,13 +30,13 @@ class SessionRepository:
         if not session:
             return False
         
-        return session.expires > datetime.utcnow()
+        return session.expires > datetime.now(timezone.utc)
 
     async def get_user_id(self, session_token: str) -> Optional[int]:
         """Get user ID from valid session token."""
         result = await self.db.execute(
             select(SessionModel.user_id)
             .where(SessionModel.session_token == session_token)
-            .where(SessionModel.expires > datetime.utcnow())
+            .where(SessionModel.expires > datetime.now(timezone.utc))
         )
         return result.scalar_one_or_none()
