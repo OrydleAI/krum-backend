@@ -462,6 +462,37 @@ def _normalize_v2_edge(edge_id: str, raw: Any) -> dict[str, Any] | None:
     if name:
         edge["name"] = name
 
+    direction = raw.get("direction")
+    if direction in {"outgoing", "bidirectional", "none"}:
+        edge["direction"] = direction
+
+    if isinstance(raw.get("via"), str):
+        edge["via"] = raw["via"]
+
+    status = raw.get("status")
+    if status in {"live", "future", "deprecated", "removed"}:
+        edge["status"] = status
+
+    tags = raw.get("tags")
+    if isinstance(tags, list):
+        edge["tags"] = [t for t in tags if isinstance(t, str)]
+
+    techs = raw.get("technologies")
+    if isinstance(techs, list):
+        edge["technologies"] = [t for t in techs if isinstance(t, str)]
+
+    links = raw.get("links")
+    if isinstance(links, list):
+        valid_links = []
+        for link in links:
+            if _is_dict(link) and isinstance(link.get("url"), str):
+                valid_link: dict[str, str] = {"url": link["url"]}
+                if isinstance(link.get("label"), str):
+                    valid_link["label"] = link["label"]
+                valid_links.append(valid_link)
+        if valid_links:
+            edge["links"] = valid_links
+
     return edge
 
 
