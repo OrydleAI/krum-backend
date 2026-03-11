@@ -48,14 +48,11 @@ def default_arch_canvas_data_v2() -> dict[str, Any]:
     return {
         "version": 2,
         "config": {
-            "defaultMode": "derived",
             "includeContextNeighbors": False,
         },
         "nodeToChildView": {},
         "nodes": {},
         "edges": {},
-        # Legacy compatibility only; canonical sticky notes live under views[*].stickyNotes.
-        "stickyNotes": {},
         "views": {
             DEFAULT_VIEW_ID: {
                 "id": DEFAULT_VIEW_ID,
@@ -63,7 +60,7 @@ def default_arch_canvas_data_v2() -> dict[str, Any]:
                 "kind": "context",
                 "parentViewId": None,
                 "scopeNodeId": None,
-                "membership": {"mode": "derived"},
+                "membership": {},
                 "stickyNotes": {},
                 "layout": {},
                 "groupState": {},
@@ -520,44 +517,33 @@ def _normalize_v2_sticky_note(note_id: str, raw: Any) -> dict[str, Any] | None:
 
 
 _VALID_VIEW_KINDS = {"context", "app", "component"}
-_VALID_VIEW_MODES = {"manual", "derived", "mixed"}
-
-
 def _normalize_membership(
     raw: Any, legacy_node_ids: list[str], legacy_edge_ids: list[str]
 ) -> dict[str, Any]:
-    """Normalize view membership. Falls back to legacy nodeIds/edgeIds as manual membership."""
+    """Normalize view membership overrides."""
+    normalized: dict[str, Any] = {}
+    
     if _is_dict(raw):
-        mode = raw.get("mode")
-        if mode in _VALID_VIEW_MODES:
-            # Already new shape — pass through with light normalization
-            normalized: dict[str, Any] = {"mode": mode}
-            if mode == "manual":
-                node_ids = raw.get("nodeIds")
-                edge_ids = raw.get("edgeIds")
-                normalized["nodeIds"] = (
-                    [n for n in node_ids if isinstance(n, str)]
-                    if isinstance(node_ids, list)
-                    else []
-                )
-                if isinstance(edge_ids, list):
-                    normalized["edgeIds"] = [e for e in edge_ids if isinstance(e, str)]
-            elif mode in ("derived", "mixed"):
-                # Carry through optional derived sub-fields verbatim
-                for key in ("include", "exclude", "overrides", "manual"):
-                    if key in raw:
-                        normalized[key] = raw[key]
-            return normalized
+        # Carry through optional derived sub-fields verbatim
+        for key in ("include", "exclude", "overrides"):
+            if key in raw:
+                normalized[key] = raw[key]
+                
+        # If they had legacy structure inside the membership block
+        if "mode" in raw and raw["mode"] == "manual":
+            node_ids = raw.get("nodeIds")
+            if isinstance(node_ids, list):
+                valid_node_ids = [n for n in node_ids if isinstance(n, str)]
+                if valid_node_ids:
+                    overrides = normalized.setdefault("overrides", {})
+                    if "addNodeIds" not in overrides:
+                        overrides["addNodeIds"] = valid_node_ids
 
-    # Legacy payload: had top-level nodeIds/edgeIds — treat as manual membership
-    if legacy_node_ids or legacy_edge_ids:
-        membership: dict[str, Any] = {"mode": "manual", "nodeIds": legacy_node_ids}
-        if legacy_edge_ids:
-            membership["edgeIds"] = legacy_edge_ids
-        return membership
+    # Legacy payload: had top-level nodeIds/edgeIds
+    if legacy_node_ids and "overrides" not in normalized:
+        normalized["overrides"] = {"addNodeIds": legacy_node_ids}
 
-    # Default
-    return {"mode": "derived"}
+    return normalized
 
 
 def _normalize_v2_view(
@@ -573,7 +559,7 @@ def _normalize_v2_view(
             "kind": "context",
             "parentViewId": None,
             "scopeNodeId": None,
-            "membership": {"mode": "derived"},
+            "membership": {},
             "stickyNotes": {},
             "layout": {},
             "groupState": {},
@@ -642,11 +628,9 @@ def _normalize_v2_view(
 def _normalize_config(raw: Any) -> dict[str, Any]:
     """Normalize WorkflowViewConfig with defaults."""
     if not _is_dict(raw):
-        return {"defaultMode": "derived", "includeContextNeighbors": False}
-    default_mode = raw.get("defaultMode")
+        return {"includeContextNeighbors": False}
     include_context_neighbors = raw.get("includeContextNeighbors")
     return {
-        "defaultMode": default_mode if default_mode in _VALID_VIEW_MODES else "derived",
         "includeContextNeighbors": bool(include_context_neighbors)
         if isinstance(include_context_neighbors, bool)
         else False,
@@ -728,8 +712,6 @@ def _normalize_arch_canvas_data_v2(payload: dict[str, Any]) -> dict[str, Any]:
         "nodeToChildView": node_to_child_view,
         "nodes": nodes,
         "edges": edges,
-        # Keep legacy key empty; canonical sticky notes are per-view.
-        "stickyNotes": {},
         "views": views,
         "activeViewId": active_view_id,
     }
@@ -955,9 +937,9 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
         "parentViewId": None,
         "scopeNodeId": None,
         "membership": {
-            "mode": "manual",
-            "nodeIds": list(nodes.keys()),
-            "edgeIds": list(edges.keys()),
+            "overrides": {
+                "addNodeIds": list(nodes.keys()),
+            }
         },
         "stickyNotes": view_sticky_notes,
         "layout": layout,
@@ -967,7 +949,7 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "version": 2,
-        "config": {"defaultMode": "derived", "includeContextNeighbors": False},
+        "config": {"includeContextNeighbors": False},
         "nodeToChildView": {},
         "nodes": nodes,
         "edges": edges,

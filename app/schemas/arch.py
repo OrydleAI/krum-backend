@@ -12,14 +12,11 @@ def _default_arch_canvas_data() -> dict[str, Any]:
     return {
         "version": 2,
         "config": {
-            "defaultMode": "derived",
             "includeContextNeighbors": False,
         },
         "nodeToChildView": {},
         "nodes": {},
         "edges": {},
-        # Legacy compatibility only; canonical sticky notes are view-scoped.
-        "stickyNotes": {},
         "views": {
             "view_default": {
                 "id": "view_default",
@@ -27,7 +24,7 @@ def _default_arch_canvas_data() -> dict[str, Any]:
                 "kind": "context",
                 "parentViewId": None,
                 "scopeNodeId": None,
-                "membership": {"mode": "derived"},
+                "membership": {},
                 "stickyNotes": {},
                 "layout": {},
                 "groupState": {},

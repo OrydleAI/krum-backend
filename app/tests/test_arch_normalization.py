@@ -10,7 +10,6 @@ def test_normalize_arch_canvas_data_empty_input():
         "version": 2,
         "nodes": {},
         "edges": {},
-        "stickyNotes": {},
         "views": {
             "view_default": {
                 "id": "view_default",
@@ -34,7 +33,6 @@ def test_normalize_arch_canvas_data_rejects_non_object():
         "version": 2,
         "nodes": {},
         "edges": {},
-        "stickyNotes": {},
         "views": {
             "view_default": {
                 "id": "view_default",
@@ -229,9 +227,6 @@ def test_normalize_arch_canvas_data_v2_preserves_valid_shape():
                     "name": "depends on",
                 }
             },
-            "stickyNotes": {
-                "note1": {"id": "note1", "text": "Remember this", "width": 200, "height": 120}
-            },
             "views": {
                 "view_default": {
                     "id": "view_default",
@@ -257,7 +252,6 @@ def test_normalize_arch_canvas_data_v2_preserves_valid_shape():
     assert normalized["edges"]["edge1"]["source"]["nodeId"] == "node1"
     assert normalized["edges"]["edge1"]["dest"]["nodeId"] == "group1"
     assert normalized["edges"]["edge1"]["name"] == "depends on"
-    assert normalized["stickyNotes"]["note1"]["text"] == "Remember this"
     assert normalized["views"]["view_default"]["nodeIds"] == ["group1", "node1", "note1"]
     assert normalized["views"]["view_default"]["edgeIds"] == ["edge1"]
     assert normalized["views"]["view_default"]["groupState"]["group1"]["collapsed"] is True
@@ -284,10 +278,6 @@ def test_normalize_arch_canvas_data_v2_drops_invalid_entries_and_defaults_view()
                 },
                 "bad_edge": {"id": "bad_edge", "source": {"nodeId": "ok"}, "dest": "invalid"},
             },
-            "stickyNotes": {
-                "note_ok": {"id": "note_ok", "text": "n"},
-                "note_bad": {"id": "wrong", "text": "x"},
-            },
             "views": {},
             "activeViewId": "missing",
         }
@@ -296,7 +286,6 @@ def test_normalize_arch_canvas_data_v2_drops_invalid_entries_and_defaults_view()
     assert normalized["version"] == 2
     assert set(normalized["nodes"].keys()) == {"ok"}
     assert set(normalized["edges"].keys()) == {"ok_edge"}
-    assert set(normalized["stickyNotes"].keys()) == {"note_ok"}
     assert "view_default" in normalized["views"]
     assert normalized["views"]["view_default"]["nodeIds"] == []
     assert normalized["views"]["view_default"]["edgeIds"] == []
@@ -310,7 +299,6 @@ def test_normalize_arch_canvas_data_routes_to_v2_when_nodes_is_record_without_ve
                 "n1": {"id": "n1", "type": "default", "data": {"label": "N1"}},
             },
             "edges": {},
-            "stickyNotes": {},
             "views": {
                 "view_default": {
                     "id": "view_default",
