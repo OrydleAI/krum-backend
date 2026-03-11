@@ -32,7 +32,7 @@ class GitHubInstallationRepository:
             existing.org_name = org_name
             existing.repo_selection = repo_selection
             existing.revoked_at = None
-            existing.installed_at = datetime.now(timezone.utc)
+            existing.updated_at = datetime.now(timezone.utc)  # Track when reinstalled
             await self.db.flush()
             await self.db.refresh(existing)
             return existing

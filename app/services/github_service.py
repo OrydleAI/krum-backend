@@ -23,7 +23,12 @@ class GitHubService:
 
     def __init__(self):
         self.settings = get_settings()
-        self._client = httpx.AsyncClient(base_url="https://api.github.com")
+        # Set reasonable timeout to prevent hanging requests
+        timeout = httpx.Timeout(30.0, connect=10.0, read=20.0, write=10.0)
+        self._client = httpx.AsyncClient(
+            base_url="https://api.github.com",
+            timeout=timeout
+        )
 
     def _generate_jwt(self) -> str:
         """
@@ -74,10 +79,25 @@ class GitHubService:
                 raise GitHubAuthError(f"Failed to get installation token: {response.text}")
 
             data = response.json()
+            
+            # Validate that token is present in response
+            if "token" not in data:
+                logger.error(
+                    "GitHub API response missing 'token' field. Response: %s",
+                    data
+                )
+                raise GitHubAuthError(
+                    f"GitHub API response missing 'token' field. "
+                    f"Response body: {str(data)}"
+                )
+            
             return data["token"]
+        except GitHubAuthError:
+            # Re-raise GitHubAuthError without wrapping
+            raise
         except Exception as e:
-            logger.error("Error communicating with GitHub: %s", e)
-            raise GitHubAuthError(f"GitHub communication error: {str(e)}")
+            logger.error("Error communicating with GitHub: %s", e, exc_info=True)
+            raise GitHubAuthError(f"GitHub communication error: {str(e)}") from e
 
     async def close(self):
         """Close the underlying HTTP client."""

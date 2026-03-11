@@ -394,7 +394,7 @@ Agent continues using new token from env — no interruption
 
 **Current status:** Not yet implemented. Token lifetime (1hr) covers all normal executions. This becomes critical when long-running agent tasks (large repos, complex changes) are introduced.
 
-### 7.4 FastAPI → LangGraph Handoff
+### 7.5 FastAPI → LangGraph Handoff
 
 After sandbox is ready and token is injected, FastAPI makes one HTTP call to the LangGraph server:
 
@@ -785,7 +785,7 @@ installation_id   BIGINT REFERENCES github_installations(installation_id)
 daytona_id        TEXT NOT NULL          -- external Daytona reference
 repo              TEXT NOT NULL
 base_branch       TEXT NOT NULL DEFAULT 'main'
-agent_branch      TEXT NOT NULL          -- krum/agent/<daytona_id>
+agent_branch      TEXT NOT NULL          -- krum/agent/<sandbox_id>
 status            TEXT NOT NULL          -- PENDING | RUNNING | STOPPED | FAILED
 pr_url            TEXT
 created_at        TIMESTAMPTZ DEFAULT now()
@@ -926,13 +926,14 @@ Agent continues using new token transparently
 `app/services/sandbox_service.py` — add a background coroutine that monitors `expires_at` for all active sandboxes and triggers refresh when threshold is crossed.
 
 ```python
-async def monitor_token_expiry(sandbox_id: str, expires_at: datetime):
+async def monitor_token_expiry(sandbox_id: str, initial_expires_at: datetime):
+    current_expires_at = initial_expires_at
     while sandbox_is_active(sandbox_id):
-        time_remaining = expires_at - datetime.utcnow()
+        time_remaining = current_expires_at - datetime.utcnow()
         if time_remaining < timedelta(minutes=10):
             new_token = await refresh_installation_token(installation_id)
             await daytona_client.update_env(sandbox_id, {"GITHUB_TOKEN": new_token.token})
-            expires_at = new_token.expires_at
+            current_expires_at = new_token.expires_at
         await asyncio.sleep(60)  # check every minute
 ```
 

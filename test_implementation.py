@@ -10,7 +10,7 @@ from app.services.github_service import GitHubService, GitHubAuthError
 
 def test_jwt_encode():
     """Test that JWT encoding works with RS256."""
-    print("\n✓ TEST 1: JWT RS256 encoding")
+    print("\n[PASS] TEST 1: JWT RS256 encoding")
     
     # Generate a minimal RSA private key for testing
     from cryptography.hazmat.primitives import serialization
@@ -112,7 +112,7 @@ def test_config_has_github_fields():
         if hasattr(settings, field):
             print(f"  ✓ Settings.{field} exists")
         else:
-            print(f"  ✗ Settings.{field} MISSING")
+            raise AssertionError(f"Settings.{field} MISSING")
 
 
 if __name__ == "__main__":
