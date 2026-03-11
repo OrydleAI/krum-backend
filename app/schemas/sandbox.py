@@ -21,6 +21,11 @@ class SandboxCreateRequest(BaseModel):
         description="Optional resource config with cpu, memory, disk",
         examples=[{"cpu": 2, "memory": 4, "disk": 20}],
     )
+    instruction: Optional[str] = Field(
+        default=None,
+        description="Optional task instruction for the agent (defaults to project name)",
+        min_length=1,
+    )
 
 
 class FileWriteRequest(BaseModel):

@@ -17,6 +17,10 @@ from app.core.config import get_settings
 from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
+    LangGraphError,
+    LangGraphUnavailableError,
+    LangGraphValidationError,
+    LangGraphTimeoutError,
 )
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
@@ -24,6 +28,7 @@ from app.repositories.sandbox_repository import SandboxRepository
 from app.repositories.github_installation_repository import GitHubInstallationRepository
 from app.repositories.daytona_repository import DaytonaRepository
 from app.services.github_service import GitHubService, GitHubAuthError
+from app.services.langgraph_service import LangGraphService
 
 logger = logging.getLogger(__name__)
 
@@ -253,26 +258,30 @@ class SandboxService:
         self.github_install_repo = GitHubInstallationRepository(db)
         self.daytona_repo = DaytonaRepository()
         self.github_service = GitHubService()
+        self.langgraph_service = LangGraphService()
 
     async def create_sandbox_for_project(
         self,
         project_id: int,
         user_id: int,
         resources: Optional[dict] = None,
+        instruction: Optional[str] = None,
     ) -> ProjectSandboxModel:
         """
-        Create a new sandbox for a project.
+        Create a new sandbox for a project and trigger LangGraph execution.
         
         Args:
             project_id: Project ID
             user_id: User ID for ownership verification
             resources: Optional resource config (cpu, memory, disk)
+            instruction: Optional task instruction for the agent (defaults to project name)
             
         Returns:
             Created ProjectSandboxModel
             
         Raises:
             ProjectNotFoundError: If project not found or user doesn't own it
+            LangGraphError: If agent handoff fails (sandbox destroyed, status set to failed)
         """
         # Verify project exists and user owns it
         project = await self.project_repo.get_by_id(project_id, user_id)
@@ -377,6 +386,104 @@ class SandboxService:
 
             await self.db.commit()
             logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
+            
+            # ===== Phase 4: Agent Handoff with LangGraph Trigger =====
+            # After sandbox is successfully created and token is injected,
+            # trigger the programmer agent execution on LangGraph.
+            try:
+                # Use provided instruction or default to project name
+                effective_instruction = instruction or project.name or f"Implementation for project {project_id}"
+                
+                # Get thread ID from project (must exist for handoff)
+                thread_id = project.latest_thread_id
+                if not thread_id:
+                    raise ProjectNotFoundError(
+                        f"Project {project_id} has no thread_id; cannot trigger agent execution"
+                    )
+                
+                logger.info(
+                    "Triggering LangGraph agent for project %s, sandbox %s, thread %s",
+                    project_id, sandbox.id, thread_id,
+                )
+                
+                # Trigger LangGraph run - this is where FastAPI hands off to the agent
+                await self.langgraph_service.trigger_programmer_run(
+                    project_id=str(project_id),
+                    sandbox_id=sandbox.id,
+                    instruction=effective_instruction,
+                    thread_id=thread_id,
+                    user_id=str(user_id),
+                )
+                
+                # Update sandbox status to "queued" (waiting for agent to start executing)
+                await self.sandbox_repo.update(
+                    sandbox.sandbox_id,
+                    {"sandbox_state": "queued"},
+                )
+                await self.db.commit()
+                logger.info("LangGraph handoff successful for sandbox %s", sandbox.id)
+                
+            except (LangGraphUnavailableError, LangGraphTimeoutError) as e:
+                # Transient failure: destroy sandbox and mark as failed
+                logger.error(
+                    "LangGraph service unavailable for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.sandbox_id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                
+                # Return user-friendly error
+                raise LangGraphUnavailableError(
+                    "Agent service temporarily unavailable. Please retry in 30 seconds."
+                ) from e
+            
+            except LangGraphValidationError as e:
+                # Programming error: destroy sandbox
+                logger.error(
+                    "LangGraph validation error for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.sandbox_id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                raise
+            
+            except LangGraphError as e:
+                # Other LangGraph error: destroy sandbox
+                logger.error(
+                    "LangGraph error for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.sandbox_id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                raise
+            
             return sandbox_record
 
         except Exception as e:

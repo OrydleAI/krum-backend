@@ -96,6 +96,21 @@ class Settings(BaseSettings):
         alias="LANGGRAPH_BASE_URL",
         description="LangGraph server base URL for backend-initiated run handoff.",
     )
+    langgraph_request_timeout_seconds: int = Field(
+        default=30,
+        alias="LANGGRAPH_REQUEST_TIMEOUT_SECONDS",
+        description="Timeout for individual LangGraph API calls in seconds.",
+    )
+    langgraph_max_retries: int = Field(
+        default=3,
+        alias="LANGGRAPH_MAX_RETRIES",
+        description="Maximum number of retries for transient LangGraph failures (exponential backoff).",
+    )
+    langgraph_circuit_breaker_threshold: int = Field(
+        default=5,
+        alias="LANGGRAPH_CIRCUIT_BREAKER_THRESHOLD",
+        description="Consecutive LangGraph failures before circuit breaker trips and fails fast.",
+    )
 
     # GitHub App Integration
     github_app_id: str = Field(
