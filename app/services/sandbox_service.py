@@ -21,7 +21,9 @@ from app.domain.projects.exceptions import (
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
+from app.repositories.github_installation_repository import GitHubInstallationRepository
 from app.repositories.daytona_repository import DaytonaRepository
+from app.services.github_service import GitHubService, GitHubAuthError
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +250,9 @@ class SandboxService:
         self.db = db
         self.project_repo = ProjectRepository(db)
         self.sandbox_repo = SandboxRepository(db)
+        self.github_install_repo = GitHubInstallationRepository(db)
         self.daytona_repo = DaytonaRepository()
+        self.github_service = GitHubService()
 
     async def create_sandbox_for_project(
         self,
@@ -282,11 +286,47 @@ class SandboxService:
             return existing
 
         try:
+            # Get GitHub installation token if user has connected GitHub
+            github_token = None
+            env_vars = {}
+            try:
+                installations = await self.github_install_repo.get_active_by_user_id(user_id)
+                if installations:
+                    # Use the most recent installation
+                    installation = installations[0]
+                    github_token = await self.github_service.get_installation_token(
+                        installation.installation_id
+                    )
+                    env_vars["GITHUB_TOKEN"] = github_token
+                    logger.info(
+                        "GitHub token injected for user %s (installation %s)",
+                        user_id,
+                        installation.installation_id,
+                    )
+                else:
+                    logger.info(
+                        "No GitHub installation found for user %s - sandbox will not have GitHub access",
+                        user_id,
+                    )
+            except GitHubAuthError as e:
+                logger.warning(
+                    "Failed to get GitHub token for user %s: %s - continuing without GitHub",
+                    user_id,
+                    e,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Error retrieving GitHub token for user %s: %s - continuing without GitHub",
+                    user_id,
+                    e,
+                )
+            
             # Create sandbox in Daytona using async repository
             sandbox = await self.daytona_repo.create_sandbox(
                 project_id=project_id,
                 resources=resources,
                 timeout=30,  # Reduced from 90s to fail faster
+                env_vars=env_vars,
             )
 
             # Create working directory in sandbox with async retry logic

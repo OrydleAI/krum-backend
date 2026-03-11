@@ -42,6 +42,7 @@ class DaytonaRepository:
         project_id: int,
         resources: Optional[dict] = None,
         timeout: int = 90,
+        env_vars: Optional[dict] = None,
     ):
         """Create new sandbox natively."""
         client = await self._get_client()
@@ -60,6 +61,13 @@ class DaytonaRepository:
 
         sandbox = await client.create(params, timeout=timeout)
         logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
+        
+        # Set environment variables if provided
+        if env_vars:
+            for key, value in env_vars.items():
+                await sandbox.set_env_var(key, value)
+                logger.debug("Set environment variable %s in sandbox %s", key, sandbox.id)
+        
         return sandbox
 
     async def start_sandbox(self, sandbox) -> None:

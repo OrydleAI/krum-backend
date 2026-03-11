@@ -78,6 +78,10 @@ logs/
 Thumbs.db
 desktop.ini
 
+# Local planning workflow (not tracked by git)
+plans/
+skills/
+
 # Backup files
 *.bak
 *.tmp

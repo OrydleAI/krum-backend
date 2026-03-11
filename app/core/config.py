@@ -91,6 +91,33 @@ class Settings(BaseSettings):
         alias="LANGGRAPH_SERVICE_KEY",
         description="Shared secret for LangGraph-to-Backend service auth. Required in production.",
     )
+    langgraph_base_url: str = Field(
+        default="",
+        alias="LANGGRAPH_BASE_URL",
+        description="LangGraph server base URL for backend-initiated run handoff.",
+    )
+
+    # GitHub App Integration
+    github_app_id: str = Field(
+        default="",
+        alias="GITHUB_APP_ID",
+        description="GitHub App ID used to mint app JWTs.",
+    )
+    github_app_private_key: str = Field(
+        default="",
+        alias="GITHUB_APP_PRIVATE_KEY",
+        description="GitHub App private key PEM used to sign app JWTs.",
+    )
+    github_webhook_secret: str = Field(
+        default="",
+        alias="GITHUB_WEBHOOK_SECRET",
+        description="Webhook secret used to validate GitHub webhook signatures.",
+    )
+    github_api_base_url: str = Field(
+        default="https://api.github.com",
+        alias="GITHUB_API_BASE_URL",
+        description="GitHub REST API base URL.",
+    )
 
     # Frontend
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
@@ -100,6 +127,11 @@ class Settings(BaseSettings):
         default="",
         alias="REDIS_URL",
         description="Redis URL for shared caching. Empty string disables Redis (falls back to in-memory).",
+    )
+    github_token_rate_limit_per_hour: int = Field(
+        default=60,
+        alias="GITHUB_TOKEN_RATE_LIMIT_PER_HOUR",
+        description="Per-installation GitHub token issuance limit per hour.",
     )
 
     # Daytona
