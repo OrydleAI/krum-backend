@@ -254,7 +254,7 @@ class TestDeleteProject:
         client, _ = project_client
 
         class FakeProjectService:
-            async def delete_project(self, project_id, user_id, background_tasks):
+            async def delete_project(self, project_id, user_id):
                 return True  # soft delete succeeded
 
         _inject_project_service(monkeypatch, FakeProjectService())
@@ -272,7 +272,7 @@ class TestDeleteProject:
         client, _ = project_client
 
         class FakeProjectService:
-            async def delete_project(self, project_id, user_id, background_tasks):
+            async def delete_project(self, project_id, user_id):
                 raise ProjectNotFoundError(f"Project {project_id} not found")
 
         _inject_project_service(monkeypatch, FakeProjectService())

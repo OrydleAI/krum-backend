@@ -201,18 +201,35 @@ async def update_project_arch(
     "/{project_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a project",
-    description="Soft delete a project (sets status to 'deleted').",
+    description="Soft delete a project and queue sandbox for deletion (requires explicit approval).",
 )
 async def delete_project(
     project_id: int,
-    background_tasks: BackgroundTasks,
     current_user: CurrentUser,
     db: AsyncSession = Depends(get_db_session),
 ) -> None:
-    """Delete a project (soft delete)."""
+    """Delete a project (soft delete). Sandbox requires separate approval hit."""
     try:
         project_service = ProjectService(db)
-        await project_service.delete_project(project_id, current_user.id, background_tasks)
+        await project_service.delete_project(project_id, current_user.id)
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+@router.post(
+    "/{project_id}/sandbox/approve-deletion",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Explicitly approve and execute sandbox deletion for a soft-deleted project.",
+)
+async def approve_sandbox_deletion(
+    project_id: int,
+    current_user: CurrentUser,
+    db: AsyncSession = Depends(get_db_session),
+) -> None:
+    try:
+        project_service = ProjectService(db)
+        success = await project_service.approve_sandbox_deletion(project_id, current_user.id)
+        if not success:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sandbox not found.")
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 

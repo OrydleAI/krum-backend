@@ -9,10 +9,19 @@ A unique sentinel is appended after the command so that the output can be
 split into *user-visible output* and the *post-command cwd*.  An env file
 is sourced / saved between commands so that ``export`` and friends persist
 across separate exec() calls.
+
+Security features:
+- Command validation via ``terminal_security.validate_command()``
+- Audit logging of every command (allowed + blocked) to ``command_audit_log``
+- Per-session rate limiting (60 cmd/min, 1000 cmd/hr)
+- Secret redaction in output (SECRET|TOKEN|KEY|PASSWORD patterns)
+- Configurable per-command timeout (30s default, 300s hard max)
 """
 
 import logging
 import secrets
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -20,19 +29,68 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.domain.projects.exceptions import ProjectNotFoundError, SandboxNotFoundError
+from app.infrastructure.db.models.command_audit import CommandAuditModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
 from app.repositories.terminal_repository import TerminalRepository
 from app.repositories.daytona_repository import DaytonaRepository
-from app.services.terminal_security import CommandSecurityError, validate_command
+from app.services.terminal_security import (
+    CommandSecurityError,
+    SecurityEvent,
+    redact_secrets,
+    validate_command,
+)
 
 logger = logging.getLogger(__name__)
 
 MAX_ACTIVE_TERMINALS_PER_PROJECT = 5
-COMMAND_TIMEOUT = 30  # seconds
+COMMAND_TIMEOUT_DEFAULT = 30  # seconds
+COMMAND_TIMEOUT_HARD_MAX = 300  # 5 minutes
 
 # Sentinel echoed after every command to split user output from cwd.
 _CWD_MARKER = "<<<__KRUM_CWD_SENTINEL__>>>"
+
+
+# ---------------------------------------------------------------------------
+# Rate Limiter (in-memory, per-process)
+# ---------------------------------------------------------------------------
+
+class _SlidingWindowCounter:
+    """Simple sliding window rate limiter for a single session."""
+
+    def __init__(self, per_minute: int = 60, per_hour: int = 1000):
+        self.per_minute = per_minute
+        self.per_hour = per_hour
+        self._timestamps: list[float] = []
+
+    def check(self) -> bool:
+        """Return True if the request is allowed, False if rate limited."""
+        now = time.monotonic()
+        # Prune entries older than 1 hour
+        cutoff_hour = now - 3600
+        self._timestamps = [t for t in self._timestamps if t > cutoff_hour]
+
+        # Check per-hour limit
+        if len(self._timestamps) >= self.per_hour:
+            return False
+
+        # Check per-minute limit
+        cutoff_min = now - 60
+        recent = sum(1 for t in self._timestamps if t > cutoff_min)
+        if recent >= self.per_minute:
+            return False
+
+        self._timestamps.append(now)
+        return True
+
+
+# Global rate limiters per session (shared across requests in this process)
+_rate_limiters: dict[str, _SlidingWindowCounter] = defaultdict(
+    lambda: _SlidingWindowCounter(
+        per_minute=get_settings().terminal_rate_limit_per_minute,
+        per_hour=get_settings().terminal_rate_limit_per_hour,
+    )
+)
 
 
 def _build_wrapped_command(command: str, session_id: str) -> str:
@@ -89,6 +147,10 @@ def _parse_command_output(raw: str, fallback_cwd: str) -> tuple:
     return user_output, new_cwd
 
 
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
 class TerminalSessionError(Exception):
     """Base exception for terminal operations."""
 
@@ -104,6 +166,14 @@ class TerminalLimitError(TerminalSessionError):
 class TerminalClosedError(TerminalSessionError):
     """Operation on a closed terminal session."""
 
+
+class TerminalRateLimitError(TerminalSessionError):
+    """Command rate limit exceeded."""
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
 
 class TerminalService:
     """Service for terminal session lifecycle and command execution."""
@@ -249,6 +319,7 @@ class TerminalService:
         session_id: str,
         user_id: int,
         command: str,
+        timeout: Optional[int] = None,
     ) -> dict:
         """Execute a command in the terminal session's sandbox.
 
@@ -256,8 +327,27 @@ class TerminalService:
         and a cwd sentinel so that ``cd``, ``export``, pipes, redirects and
         all other bash features work correctly across successive calls.
 
+        Security pipeline:
+        1. Rate limit check (60/min, 1000/hr per session)
+        2. Command validation (blocklist + pattern matching)
+        3. Execution with configurable timeout
+        4. Secret redaction in output
+        5. Audit log persistence
+
+        Args:
+            session_id: Terminal session ID
+            user_id: User ID for ownership verification
+            command: Raw command string
+            timeout: Per-command timeout in seconds (default 30, max 300)
+
         Returns:
             dict with keys: exit_code, output, seq_start, seq_end
+
+        Raises:
+            TerminalNotFoundError: Session not found or not owned by user
+            TerminalClosedError: Session is closed
+            TerminalRateLimitError: Rate limit exceeded
+            CommandSecurityError: Command blocked by security filter
         """
         record = await self.terminal_repo.get_by_session_id(session_id)
         if not record or record.user_id != user_id:
@@ -265,10 +355,42 @@ class TerminalService:
         if record.status != "active":
             raise TerminalClosedError("Terminal session is closed")
 
-        # Security validation
-        validate_command(command)
+        # 1. Rate limit check
+        limiter = _rate_limiters[session_id]
+        if not limiter.check():
+            # Audit the rate-limited attempt
+            await self._audit_command(
+                session_id=session_id,
+                user_id=user_id,
+                raw_command=command,
+                parsed_command=command,
+                exit_code=None,
+                duration_ms=0,
+                security_decision="BLOCKED",
+                rule_matched="rate_limit",
+            )
+            raise TerminalRateLimitError(
+                "Rate limit exceeded. Maximum 60 commands/minute or 1000 commands/hour."
+            )
 
-        # Log input event
+        # 2. Security validation
+        try:
+            validate_command(command, session_id=session_id, user_id=user_id)
+        except CommandSecurityError as exc:
+            # Audit the blocked command
+            await self._audit_command(
+                session_id=session_id,
+                user_id=user_id,
+                raw_command=command,
+                parsed_command=command,
+                exit_code=None,
+                duration_ms=0,
+                security_decision="BLOCKED",
+                rule_matched=exc.event.rule_matched if exc.event else "unknown",
+            )
+            raise
+
+        # 3. Log input event
         seq = await self.terminal_repo.next_seq(session_id)
         await self.terminal_repo.append_event(
             session_id=session_id,
@@ -279,21 +401,31 @@ class TerminalService:
         )
         seq_start = seq
 
-        # Build wrapped command (bash + env + cwd marker)
+        # 4. Execute with configurable timeout
+        effective_timeout = min(
+            timeout or COMMAND_TIMEOUT_DEFAULT,
+            COMMAND_TIMEOUT_HARD_MAX,
+        )
+
         sandbox = await self.daytona_repo.get_sandbox(record.sandbox_id)
         wrapped = _build_wrapped_command(command, session_id)
 
+        start_time = time.monotonic()
         result = await self.daytona_repo.execute_command(
-            sandbox, wrapped, cwd=record.cwd, timeout=COMMAND_TIMEOUT
+            sandbox, wrapped, cwd=record.cwd, timeout=effective_timeout
         )
+        duration_ms = int((time.monotonic() - start_time) * 1000)
 
         raw_output = result.get("result", "")
         exit_code = result.get("exit_code", -1)
 
-        # Split user-visible output from cwd capture
+        # 5. Split user-visible output from cwd capture
         user_output, new_cwd = _parse_command_output(raw_output, record.cwd)
 
-        # Log output event
+        # 6. Redact secrets in output
+        user_output = redact_secrets(user_output)
+
+        # 7. Log output event
         seq = await self.terminal_repo.next_seq(session_id)
         await self.terminal_repo.append_event(
             session_id=session_id,
@@ -304,16 +436,30 @@ class TerminalService:
         )
         seq_end = seq
 
-        # Update cwd if it changed
+        # 8. Update cwd if it changed
         if new_cwd != record.cwd:
             await self.terminal_repo.update_cwd(session_id, new_cwd)
 
         await self.terminal_repo.update_activity(session_id)
+
+        # 9. Audit log
+        await self._audit_command(
+            session_id=session_id,
+            user_id=user_id,
+            raw_command=command,
+            parsed_command=command,
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+            security_decision="ALLOWED",
+            rule_matched=None,
+        )
+
         await self.db.commit()
 
         return {
             "exit_code": exit_code,
             "output": user_output,
+            "duration_ms": duration_ms,
             "seq_start": seq_start,
             "seq_end": seq_end,
         }
@@ -370,6 +516,43 @@ class TerminalService:
                 "Closed %d terminal session(s) for sandbox %s", count, sandbox_id
             )
         return count
+
+    # =========================================================================
+    # Audit helpers
+    # =========================================================================
+
+    async def _audit_command(
+        self,
+        session_id: str,
+        user_id: int,
+        raw_command: str,
+        parsed_command: str,
+        exit_code: Optional[int],
+        duration_ms: int,
+        security_decision: str,
+        rule_matched: Optional[str],
+    ) -> None:
+        """Persist audit record for a command execution.
+
+        Sensitive values in the command are redacted before storage.
+        """
+        # Redact secrets in the stored command
+        safe_raw = redact_secrets(raw_command)
+        safe_parsed = redact_secrets(parsed_command)
+
+        audit = CommandAuditModel(
+            session_id=session_id,
+            user_id=user_id,
+            raw_command=safe_raw,
+            parsed_command=safe_parsed,
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+            security_decision=security_decision,
+            rule_matched=rule_matched,
+            timestamp=datetime.now(timezone.utc),
+        )
+        self.db.add(audit)
+        await self.db.flush()
 
     # =========================================================================
     # Helpers

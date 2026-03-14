@@ -36,9 +36,35 @@ class TerminalInputRequest(BaseModel):
     """Request to send input to a terminal (REST fallback)."""
 
     data: str = Field(..., description="Input data to send to the shell")
+    timeout: Optional[int] = Field(
+        default=None,
+        description="Per-command timeout in seconds (default 30, max 300)",
+        ge=1,
+        le=300,
+    )
+
+
+class TerminalKillRequest(BaseModel):
+    """Request to kill a process in a terminal session."""
+
+    pid: int = Field(..., description="Process ID to terminate")
 
 
 # ============= RESPONSE SCHEMAS =============
+
+
+class ResourceLimitsResponse(BaseModel):
+    """Sandbox resource limits (informational — enforced by cgroups)."""
+
+    cpu_default: float = 0.5
+    cpu_max: float = 2.0
+    memory_default_mb: int = 512
+    memory_max_mb: int = 2048
+    disk_default_gb: int = 1
+    disk_max_gb: int = 5
+    execution_timeout_default: int = 30
+    execution_timeout_max: int = 300
+    plan_tier: str = "pro"
 
 
 class TerminalSessionResponse(BaseModel):
@@ -56,6 +82,7 @@ class TerminalSessionResponse(BaseModel):
     last_activity_at: datetime
     ended_at: Optional[datetime] = None
     exit_code: Optional[int] = None
+    resource_limits: Optional[ResourceLimitsResponse] = None
 
     model_config = {"from_attributes": True}
 

@@ -14,6 +14,7 @@ Route status for current deepagents implementation:
 """
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -24,6 +25,7 @@ from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
 )
+from app.infrastructure.db.models.command_audit import CommandAuditModel
 from app.schemas.tool import (
     ToolExecuteRequest,
     ToolResponse,
@@ -56,6 +58,44 @@ LEGACY_DEEPAGENTS_NOTE = (
 def get_tools_service(db: DBSessionDep) -> SyncToolsService:
     """Dependency to get tools service."""
     return SyncToolsService(db)
+
+
+async def _audit_tool_execute(
+    db: DBSessionDep,
+    project_id: int,
+    request: ExecuteRequest,
+    exit_code: Optional[int],
+    duration_ms: Optional[int],
+    security_decision: str,
+    rule_matched: Optional[str],
+) -> None:
+    """Best-effort audit log for internal tool execute calls with HITL linkage."""
+    try:
+        checkpoint = (request.checkpoint_id or "na").replace(" ", "")
+        synthetic_session = f"tool:{project_id}:{checkpoint}"[:64]
+        parsed_parts = [request.command]
+        if request.hitl_decision:
+            parsed_parts.append(f"decision={request.hitl_decision}")
+        if request.action_class:
+            parsed_parts.append(f"action={request.action_class}")
+        if request.risk_level:
+            parsed_parts.append(f"risk={request.risk_level}")
+
+        audit = CommandAuditModel(
+            session_id=synthetic_session,
+            user_id=request.user_id or 0,
+            raw_command=request.command,
+            parsed_command=" | ".join(parsed_parts),
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+            security_decision=security_decision,
+            rule_matched=rule_matched,
+            timestamp=datetime.now(timezone.utc),
+        )
+        db.add(audit)
+        await db.commit()
+    except Exception as exc:
+        logger.warning("Tool execute audit logging failed (non-fatal): %s", exc)
 
 
 def _log_legacy_route(route_name: str, project_id: Optional[int] = None) -> None:
@@ -449,6 +489,7 @@ async def batch_upload_files(
 async def execute_command(
     project_id: int,
     request: ExecuteRequest,
+    db: DBSessionDep,
     service: SyncToolsService = Depends(get_tools_service),
 ):
     """
@@ -458,10 +499,37 @@ async def execute_command(
     All file operations from BaseSandbox methods (read, write, edit, ls, grep, glob)
     route through this endpoint.
     """
+    started_at = datetime.now(timezone.utc)
     try:
         result = await service.execute(project_id=project_id, command=request.command)
+        finished_at = datetime.now(timezone.utc)
+        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
+        await _audit_tool_execute(
+            db=db,
+            project_id=project_id,
+            request=request,
+            exit_code=result.get("exit_code"),
+            duration_ms=duration_ms,
+            security_decision="ALLOWED",
+            rule_matched=(
+                f"hitl:{request.hitl_decision}" if request.hitl_decision else None
+            ),
+        )
         return ExecuteResponse(**result)
     except Exception as e:
+        finished_at = datetime.now(timezone.utc)
+        duration_ms = int((finished_at - started_at).total_seconds() * 1000)
+        await _audit_tool_execute(
+            db=db,
+            project_id=project_id,
+            request=request,
+            exit_code=None,
+            duration_ms=duration_ms,
+            security_decision="BLOCKED",
+            rule_matched=(
+                f"hitl:{request.hitl_decision}" if request.hitl_decision else "execute_error"
+            ),
+        )
         logger.exception("Execute failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -85,9 +85,9 @@ class ProjectService:
         return project
 
     async def delete_project(
-        self, project_id: int, user_id: int, background_tasks: BackgroundTasks
+        self, project_id: int, user_id: int
     ) -> bool:
-        """Soft delete a project with ownership verification and sandbox deletion."""
+        """Soft delete a project with ownership verification and mark sandbox for approval."""
         # Verify ownership
         project = await self.project_repo.get_by_id(project_id, user_id)
         if not project:
@@ -95,37 +95,32 @@ class ProjectService:
 
         # Soft delete project immediately (fast response)
         success = await self.project_repo.soft_delete(project_id)
-        await self.db.commit()
 
-        # Delete associated sandbox in background (fire-and-forget)
-        # This doesn't block the API response
+        # Mark sandbox as pending_deletion for strict HITL approval flow
         if project.sandbox_id:
-            # Schedule background deletion with its own DB session
-            background_tasks.add_task(
-                self._delete_sandbox_background, project_id, user_id
-            )
+            sandbox = await self.sandbox_repo.get_by_project_id(project.id)
+            if sandbox:
+                sandbox.sandbox_state = "pending_deletion"
 
+        await self.db.commit()
         return success
     
-    async def _delete_sandbox_background(self, project_id: int, user_id: int) -> None:
-        """
-        Background task to delete sandbox without blocking API response.
-        
-        IMPORTANT: This runs in a background task, so it creates its own DB session
-        to avoid using the request-scoped session which will be closed.
-        """
-        from app.infrastructure.db.session import get_session_maker
+    async def approve_sandbox_deletion(self, project_id: int, user_id: int) -> bool:
+        """Explicitly execute the destructive deletion of a sandbox per strict HITL policy."""
         from app.services.sandbox_service import SandboxService
         
-        session_maker = get_session_maker()
-        async with session_maker() as session:
-            try:
-                sandbox_service = SandboxService(session)
-                await sandbox_service.delete_sandbox(project_id, user_id)
-                await session.commit()
-            except Exception as e:
-                await session.rollback()
-                print(f"Background sandbox deletion failed for project {project_id}: {e}")
+        project = await self.project_repo.get_by_id(project_id, user_id)
+        if not project:
+            raise ProjectNotFoundError(f"Project {project_id} not found")
+            
+        sandbox = await self.sandbox_repo.get_by_project_id(project.id)
+        if not sandbox:
+            return False
+            
+        sandbox_service = SandboxService(self.db)
+        await sandbox_service.delete_sandbox(project_id, user_id)
+        await self.db.commit()
+        return True
 
     async def update_project(
         self, project_id: int, user_id: int, data: dict

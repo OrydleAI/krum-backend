@@ -9,6 +9,7 @@
 | File | Purpose / Behaviour Covered | Run Tag | Status |
 |------|----------------------------|---------|--------|
 | `unit/test_sandbox_cache.py` | In-memory TTL cache: get/set/invalidate/stats, expired-entry eviction | `unit` | active |
+| `unit/test_sandbox_cleanup_worker.py` | Worker strict mode: idle sandbox auto-stop, active-terminal skip, pending-deletion message retention | `unit` | active |
 | `unit/test_sandbox_state_normalization.py` | `_normalize_state()` maps all Daytona state strings to canonical DB states | `unit` | active |
 | `unit/test_circuit_breaker.py` | `_is_circuit_broken()` threshold, cooldown, expiry reset, missing-timestamp safety | `unit` | active |
 | `test_arch_normalization.py` | `normalize_arch_canvas_data()` – empty/malformed/legacy-edge inputs | `unit` | active |

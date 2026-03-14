@@ -12,8 +12,7 @@ All infrastructure (repos, BackgroundTasks, DB) is mocked.
 """
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from fastapi import BackgroundTasks
+from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.projects.exceptions import ProjectNotFoundError
@@ -52,6 +51,7 @@ def project_repo():
 @pytest.fixture
 def sandbox_repo():
     repo = MagicMock()
+    repo.get_by_project_id = AsyncMock()
     return repo
 
 
@@ -61,13 +61,6 @@ def project_service(mock_db, project_repo, sandbox_repo) -> ProjectService:
     svc.project_repo = project_repo
     svc.sandbox_repo = sandbox_repo
     return svc
-
-
-@pytest.fixture
-def bg_tasks() -> BackgroundTasks:
-    bt = MagicMock(spec=BackgroundTasks)
-    bt.add_task = MagicMock()
-    return bt
 
 
 # ---------------------------------------------------------------------------
@@ -143,52 +136,50 @@ class TestGetProject:
 
 
 # ---------------------------------------------------------------------------
-# delete_project (soft delete + background sandbox cleanup)
+# delete_project (soft delete + pending sandbox approval)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.service
 class TestDeleteProject:
-    async def test_soft_delete_and_schedules_sandbox_background_task(
-        self, project_service, project_repo, bg_tasks
+    async def test_soft_delete_marks_sandbox_pending_deletion(
+        self, project_service, project_repo, sandbox_repo
     ):
-        """Deleting a project with a sandbox must schedule background cleanup,
-        not delete the sandbox synchronously (which would slow the API response)."""
+        """Deleting a project with a sandbox must mark sandbox as pending_deletion."""
         # Arrange
         project = make_project(id=42, sandbox_id="sbx-001")
         project_repo.get_by_id.return_value = project
+        sandbox = MagicMock()
+        sandbox.sandbox_state = "running"
+        sandbox_repo.get_by_project_id = AsyncMock(return_value=sandbox)
 
         # Act
         result = await project_service.delete_project(
-            project_id=42, user_id=1, background_tasks=bg_tasks
+            project_id=42, user_id=1
         )
 
         # Assert
         project_repo.soft_delete.assert_called_once_with(42)
+        sandbox_repo.get_by_project_id.assert_called_once_with(42)
+        assert sandbox.sandbox_state == "pending_deletion"
         assert result is True
-        # Background task must be scheduled
-        bg_tasks.add_task.assert_called_once()
-        # Verify it's scheduled with the right method and project ID
-        called_args = bg_tasks.add_task.call_args
-        assert called_args[0][0] == project_service._delete_sandbox_background
-        assert called_args[0][1] == 42
 
-    async def test_delete_project_without_sandbox_skips_background_task(
-        self, project_service, project_repo, bg_tasks
+    async def test_delete_project_without_sandbox_skips_pending_mark(
+        self, project_service, project_repo, sandbox_repo
     ):
-        """A project with no sandbox must soft-delete cleanly with no background task."""
+        """A project with no sandbox must soft-delete cleanly with no sandbox lookup."""
         # Arrange
         project = make_project(id=42, sandbox_id=None)
         project_repo.get_by_id.return_value = project
 
         # Act
-        await project_service.delete_project(project_id=42, user_id=1, background_tasks=bg_tasks)
+        await project_service.delete_project(project_id=42, user_id=1)
 
         # Assert
-        bg_tasks.add_task.assert_not_called()
+        sandbox_repo.get_by_project_id.assert_not_called()
 
     async def test_delete_raises_not_found_when_project_not_owned(
-        self, project_service, project_repo, bg_tasks
+        self, project_service, project_repo
     ):
         """A user must not be able to delete a project they don't own."""
         # Arrange
@@ -196,19 +187,17 @@ class TestDeleteProject:
 
         # Act + Assert
         with pytest.raises(ProjectNotFoundError):
-            await project_service.delete_project(
-                project_id=99, user_id=999, background_tasks=bg_tasks
-            )
+            await project_service.delete_project(project_id=99, user_id=999)
 
     async def test_soft_delete_commits_transaction(
-        self, project_service, project_repo, mock_db, bg_tasks
+        self, project_service, project_repo, mock_db
     ):
         """The soft-delete commit must happen before the response is returned."""
         # Arrange
         project_repo.get_by_id.return_value = make_project(id=42, sandbox_id=None)
 
         # Act
-        await project_service.delete_project(project_id=42, user_id=1, background_tasks=bg_tasks)
+        await project_service.delete_project(project_id=42, user_id=1)
 
         # Assert
         mock_db.commit.assert_called_once()

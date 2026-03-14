@@ -26,6 +26,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # This must happen before init_db() is called
     from app.infrastructure.db.models import (  # noqa: F401
         AccountModel,
+        CommandAuditModel,
         ProjectModel,
         ProjectSandboxModel,
         ProjectThreadModel,
@@ -41,9 +42,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.workers import start_workers
     start_workers()
     
-    # Initialize AsyncDaytona
-    from app.infrastructure.daytona.client import get_async_daytona_client
-    await get_async_daytona_client()
+    # Initialize AsyncDaytona (optional - sandbox features disabled without API key)
+    try:
+        from app.infrastructure.daytona.client import get_async_daytona_client
+        await get_async_daytona_client()
+    except ValueError as e:
+        logger.warning("Daytona not configured: %s. Sandbox features will be unavailable.", e)
 
     logger.info("Application startup complete")
 
@@ -55,9 +59,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.workers import stop_workers
     await stop_workers()
 
-    # Close AsyncDaytona
-    from app.infrastructure.daytona.client import close_daytona_client
-    await close_daytona_client()
+    # Close AsyncDaytona (if it was initialized)
+    try:
+        from app.infrastructure.daytona.client import close_daytona_client
+        await close_daytona_client()
+    except Exception:
+        pass
 
     await close_db()
     logger.info("Application shutdown complete")

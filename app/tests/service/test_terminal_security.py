@@ -48,9 +48,8 @@ class TestValidateCommand:
             "uniq -c data.txt",
             "sed 's/old/new/g' file.txt",
             "awk '{print $1}' file.txt",
-            "chmod 755 ./my_script.sh",   # user dir
+            "chmod 755 ./my_script.sh",   # safe mode
             "chmod +x ./start.sh",
-            "chown user:user ./output",    # user dir
             "python3 -m pytest tests/",
             "npm run build",
             "make build",
@@ -233,8 +232,17 @@ class TestValidateCommand:
     def test_chmod_on_user_dir_allowed(self):
         validate_command("chmod +x ./deploy.sh")
 
-    def test_chown_on_user_dir_allowed(self):
-        validate_command("chown user:user ./output.txt")
+    def test_chown_on_user_dir_blocked(self):
+        with pytest.raises(CommandSecurityError):
+            validate_command("chown user:user ./output.txt")
+
+    def test_chmod_777_blocked(self):
+        with pytest.raises(CommandSecurityError):
+            validate_command("chmod 777 ./deploy")
+
+    def test_chmod_aw_blocked(self):
+        with pytest.raises(CommandSecurityError):
+            validate_command("chmod a+w ./deploy")
 
     def test_fork_bomb_blocked(self):
         with pytest.raises(CommandSecurityError):
