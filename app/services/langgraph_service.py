@@ -95,13 +95,6 @@ class CircuitBreakerState:
         """Get current state for logging."""
         with self._lock:
             return (self._consecutive_failures, self._is_circuit_open)
-    
-    def reset(self) -> None:
-        """Reset circuit breaker to initial state (for testing)."""
-        with self._lock:
-            self._consecutive_failures = 0
-            self._is_circuit_open = False
-            self._last_failure_time = None
 
 
 # Global circuit breaker instance

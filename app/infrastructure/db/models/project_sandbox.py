@@ -33,7 +33,7 @@ class ProjectSandboxModel(Base):
     resources: Mapped[Optional[dict]] = mapped_column(
         JSON, 
         nullable=True, 
-        default={"cpu": 2, "disk": 20, "memory": 4}
+        default=lambda: {"cpu": 2, "disk": 20, "memory": 4}
     )
     workspace_path: Mapped[str] = mapped_column(
         String(500), nullable=False, default="/workspace"

@@ -398,8 +398,17 @@ class SandboxService:
                     await self.daytona_repo.delete_sandbox(sandbox)
                 except Exception as cleanup_error:
                     logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
-                raise ProjectNotFoundError(
+
+                error_message = (
                     f"Project {project_id} has no thread_id; cannot trigger agent execution"
+                )
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "failed", "error_message": error_message},
+                )
+                await self.db.commit()
+                raise ProjectNotFoundError(
+                    error_message
                 )
             
             try:
@@ -491,6 +500,8 @@ class SandboxService:
             
             return sandbox_record
 
+        except ProjectNotFoundError:
+            raise
         except Exception as e:
             logger.error("Failed to create sandbox for project %s: %s", project_id, e)
             # Store error state but don't raise - let frontend handle gracefully

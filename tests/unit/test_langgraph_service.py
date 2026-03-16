@@ -205,12 +205,6 @@ async def test_circuit_breaker_opens_after_threshold(langgraph_service):
     failures, is_open = _circuit_breaker.get_state()
     assert failures >= 5
     assert is_open
-    
-    # Circuit breaker should now be open
-    assert _circuit_breaker.is_open()
-    failures, is_open = _circuit_breaker.get_state()
-    assert failures >= 5
-    assert is_open
 
 
 @pytest.mark.asyncio

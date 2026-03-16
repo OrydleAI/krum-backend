@@ -146,12 +146,11 @@ async def create_sandbox(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Agent orchestration failed",
         )
-    except Exception as e:
+    except Exception:
         # Log full error details server-side, return generic message to client
         logger.exception(
-            "Unexpected error during sandbox creation for project %s: %s",
+            "Unexpected error during sandbox creation for project %s",
             project_id,
-            exc_info=e,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

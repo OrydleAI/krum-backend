@@ -65,15 +65,19 @@ async def completion_callback(
         CompletionCallbackResponse with pr_url and completion_status
         
     Raises:
-        HTTPException: 400 if validation fails, 404 if sandbox not found, 
-                      503 if GitHub API unavailable
+        HTTPException: 400 if validation fails, 404 if sandbox not found.
+        GitHubAuthError/GitHubPRCreationError are handled internally and return
+        HTTP 200 with completion_status="success_no_pr" and an explanatory message.
     """
     sandbox_repo = SandboxRepository(db)
     project_repo = ProjectRepository(db)
-    github_service = GitHubService()
-    settings = get_settings()
+    github_service: Optional[GitHubService] = None
+    settings = None
 
     try:
+        github_service = GitHubService()
+        settings = get_settings()
+
         # 1. Validate sandbox exists
         sandbox = await sandbox_repo.get_by_sandbox_id(payload.sandbox_id)
         if not sandbox:
@@ -86,25 +90,16 @@ async def completion_callback(
                 detail=f"Sandbox {payload.sandbox_id} not found",
             )
 
-        # 2. Check idempotency: if already completed, return existing state
-        if sandbox.completion_status:
-            logger.info(
-                "Completion callback received for already-completed sandbox: %s (status=%s, pr_url=%s)",
-                payload.sandbox_id,
-                sandbox.completion_status,
-                sandbox.pr_url,
-            )
-            return CompletionCallbackResponse(
-                completion_status=sandbox.completion_status,
-                pr_url=sandbox.pr_url,
-                message=f"Sandbox already completed with status '{sandbox.completion_status}'",
-            )
-
-        # 3. Determine completion status
+        # 2. Determine completion status
         completion_status = "success" if payload.exit_code == 0 else "failure"
         pr_url: Optional[str] = None
+        response_message = (
+            "Agent run completed successfully"
+            if payload.exit_code == 0
+            else "Agent run failed"
+        )
 
-        # 4. Create PR if agent succeeded (exit_code == 0)
+        # 3. Create PR if agent succeeded (exit_code == 0)
         if payload.exit_code == 0:
             try:
                 # Get project to resolve repo details
@@ -177,6 +172,9 @@ async def completion_callback(
                 # Don't fail the callback on GitHub auth errors—mark as success anyway
                 # The upstream system can retry PR creation later
                 completion_status = "success_no_pr"
+                response_message = (
+                    f"Agent run completed but PR was not created due to GitHub auth error: {e}"
+                )
             except GitHubPRCreationError as e:
                 logger.error(
                     "GitHub PR creation error for sandbox %s: %s",
@@ -185,6 +183,9 @@ async def completion_callback(
                 )
                 # Similar to auth error: don't fail the callback
                 completion_status = "success_no_pr"
+                response_message = (
+                    f"Agent run completed but PR creation failed: {e}"
+                )
             except Exception as e:
                 logger.error(
                     "Unexpected error creating PR for sandbox %s: %s",
@@ -194,15 +195,40 @@ async def completion_callback(
                 )
                 # Don't fail the entire callback on PR creation errors
                 completion_status = "success_no_pr"
+                response_message = (
+                    "Agent run completed but PR creation failed due to an unexpected error"
+                )
 
-        # 5. Update sandbox completion status
+        # 4. Update sandbox completion status atomically
         try:
-            updated_sandbox = await sandbox_repo.mark_as_complete(
+            was_already_complete, updated_sandbox = await sandbox_repo.mark_as_complete(
                 sandbox_id=payload.sandbox_id,
                 completion_status=completion_status,
                 pr_url=pr_url,
             )
+
+            if not updated_sandbox:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Sandbox {payload.sandbox_id} not found",
+                )
+
             await db.commit()
+
+            if was_already_complete:
+                existing_status = updated_sandbox.completion_status or completion_status
+                logger.info(
+                    "Completion callback received for already-completed sandbox: %s (status=%s, pr_url=%s)",
+                    payload.sandbox_id,
+                    existing_status,
+                    updated_sandbox.pr_url,
+                )
+                return CompletionCallbackResponse(
+                    completion_status=existing_status,
+                    pr_url=updated_sandbox.pr_url,
+                    message=f"Sandbox already completed with status '{existing_status}'",
+                )
 
             logger.info(
                 "Sandbox marked complete: %s (status=%s, pr_url=%s)",
@@ -210,6 +236,8 @@ async def completion_callback(
                 completion_status,
                 pr_url,
             )
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error(
                 "Failed to mark sandbox complete: %s (error: %s)",
@@ -223,7 +251,7 @@ async def completion_callback(
                 detail=f"Failed to update sandbox completion status: {str(e)}",
             )
 
-        # 6. Queue async cleanup
+        # 5. Queue async cleanup
         try:
             await queue_sandbox_destruction(
                 sandbox_id=payload.sandbox_id,
@@ -242,12 +270,13 @@ async def completion_callback(
             )
             # Log but don't fail—sandbox can be cleaned up later
 
-        # 7. Return success response
+        # 6. Return success response
         return CompletionCallbackResponse(
             completion_status=completion_status,
             pr_url=pr_url,
-            message="Agent run completed successfully" if payload.exit_code == 0 else "Agent run failed",
+            message=response_message,
         )
 
     finally:
-        await github_service.close()
+        if github_service is not None:
+            await github_service.close()

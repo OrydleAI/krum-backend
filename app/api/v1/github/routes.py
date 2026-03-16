@@ -20,6 +20,34 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/github", tags=["github"])
 
 
+async def _dispatch_webhook_event(
+    webhook_service: GitHubWebhookService,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    """Wrapper for webhook event dispatch to keep task creation explicit."""
+    await webhook_service.dispatch_event(event_type, payload)
+
+
+def _log_dispatch_task_exception(
+    task: asyncio.Task[None],
+    event_type: str,
+    delivery_id: str,
+) -> None:
+    """Log unhandled exceptions raised by webhook dispatch tasks."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc:
+        logger.error(
+            "Unhandled exception in webhook dispatch task (event=%s, delivery=%s): %s",
+            event_type,
+            delivery_id,
+            exc,
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
+
 @router.post(
     "/webhook",
     status_code=status.HTTP_202_ACCEPTED,
@@ -73,7 +101,15 @@ async def github_webhook(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid webhook signature",
             )
-    except Exception as e:
+    except HTTPException:
+        raise
+    except WebhookValidationError as e:
+        logger.error("Webhook configuration error: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook validation misconfigured",
+        )
+    except ValueError as e:
         logger.error("Signature validation error: %s", e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -95,9 +131,12 @@ async def github_webhook(
         x_github_delivery,
     )
 
-    # Fire-and-forget: don't await, don't block response
-    asyncio.create_task(
-        webhook_service.dispatch_event(x_github_event, payload)
+    # Fire-and-forget task with explicit exception logging.
+    dispatch_task = asyncio.create_task(
+        _dispatch_webhook_event(webhook_service, x_github_event, payload)
+    )
+    dispatch_task.add_done_callback(
+        lambda task: _log_dispatch_task_exception(task, x_github_event, x_github_delivery)
     )
 
     # 4. Return 202 Accepted immediately

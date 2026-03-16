@@ -38,10 +38,8 @@ class GitHubWebhookService:
             WebhookValidationError: If webhook secret is not configured
         """
         if not self.settings.github_webhook_secret:
-            logger.warning("GitHub webhook secret not configured; skipping signature validation")
-            # In production, this should raise an error
-            # For now, log warning and accept webhook
-            return True
+            logger.error("GitHub webhook secret not configured")
+            raise WebhookValidationError("GitHub webhook secret not configured")
 
         # Expected format: sha256=<hex_digest>
         if not signature_header.startswith("sha256="):

@@ -170,7 +170,7 @@ class SandboxRepository:
         sandbox_id: str,
         completion_status: str,
         pr_url: Optional[str] = None,
-    ) -> Optional[ProjectSandboxModel]:
+    ) -> tuple[bool, Optional[ProjectSandboxModel]]:
         """
         Mark sandbox as complete with final status and PR URL.
 
@@ -180,7 +180,9 @@ class SandboxRepository:
             pr_url: URL to created PR (if applicable).
 
         Returns:
-            Updated sandbox record, or None if not found.
+            Tuple of (was_already_complete, sandbox_record).
+            If was_already_complete is True, no update was applied and the
+            current persisted record is returned.
         """
         now = datetime.now(timezone.utc)
         data = {
@@ -191,12 +193,21 @@ class SandboxRepository:
         if pr_url:
             data["pr_url"] = pr_url
 
-        await self.db.execute(
+        result = await self.db.execute(
             update(ProjectSandboxModel)
-            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .where(
+                ProjectSandboxModel.sandbox_id == sandbox_id,
+                ProjectSandboxModel.completion_status.is_(None),
+            )
             .values(**data)
         )
-        return await self.get_by_sandbox_id(sandbox_id)
+
+        sandbox = await self.get_by_sandbox_id(sandbox_id)
+        if not sandbox:
+            return False, None
+
+        was_already_complete = result.rowcount == 0
+        return was_already_complete, sandbox
 
     async def get_by_id_with_lock(
         self, sandbox_id: str
@@ -251,5 +262,4 @@ class SandboxRepository:
             return True, sandbox
 
         # Not yet complete: mark as complete now
-        await self.mark_as_complete(sandbox_id, completion_status, pr_url)
-        return False, await self.get_by_sandbox_id(sandbox_id)
+        return await self.mark_as_complete(sandbox_id, completion_status, pr_url)

@@ -258,8 +258,7 @@ async def test_phase4_e2e_validation_error():
     3. Service does NOT retry (validation errors are fatal)
     4. Route returns 400 Bad Request
     """
-    with patch("app.api.v1.sandboxes.routes.get_sandbox_service") as mock_service_factory, \
-         patch("app.services.langgraph_service.httpx.AsyncClient") as mock_http_client:
+    with patch("app.api.v1.sandboxes.routes.get_sandbox_service") as mock_service_factory:
         
         # Setup mock service that raises validation error
         from app.domain.projects.exceptions import LangGraphValidationError
@@ -268,17 +267,6 @@ async def test_phase4_e2e_validation_error():
             side_effect=LangGraphValidationError("Invalid request format")
         )
         mock_service_factory.return_value = mock_service
-        
-        # Setup mock HTTP client that returns 400
-        mock_response = AsyncMock()
-        mock_response.status_code = 400
-        mock_response.text = "Invalid request format"
-        
-        mock_http_instance = AsyncMock()
-        mock_http_instance.post = AsyncMock(return_value=mock_response)
-        mock_http_instance.__aenter__ = AsyncMock(return_value=mock_http_instance)
-        mock_http_instance.__aexit__ = AsyncMock(return_value=None)
-        mock_http_client.return_value = mock_http_instance
         
         # Execute: Create sandbox (should fail immediately)
         transport = ASGITransport(app=app)
@@ -291,9 +279,6 @@ async def test_phase4_e2e_validation_error():
         
         # Verify response is 400
         assert response.status_code == 400
-        
-        # Verify NO retry was attempted (post called exactly once, not skipped)
-        assert mock_http_instance.post.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -398,9 +383,9 @@ class TestPhase4E2ECompleteFlow:
             
             # Verify
             assert response.status_code == 201
-            if mock_langgraph_instance.trigger_programmer_run.called:
-                call_kwargs = mock_langgraph_instance.trigger_programmer_run.call_args[1]
-                assert call_kwargs["instruction"] == instruction
+            assert mock_langgraph_instance.trigger_programmer_run.called
+            call_kwargs = mock_langgraph_instance.trigger_programmer_run.call_args[1]
+            assert call_kwargs["instruction"] == instruction
     
     @pytest.mark.asyncio
     async def test_agent_branch_format_in_langgraph_call(self):
@@ -441,6 +426,6 @@ class TestPhase4E2ECompleteFlow:
             
             # Verify
             assert response.status_code == 201
-            if mock_langgraph_instance.trigger_programmer_run.called:
-                call_kwargs = mock_langgraph_instance.trigger_programmer_run.call_args[1]
-                assert call_kwargs["sandbox_id"] == "sandbox-abc-123"
+            assert mock_langgraph_instance.trigger_programmer_run.called
+            call_kwargs = mock_langgraph_instance.trigger_programmer_run.call_args[1]
+            assert call_kwargs["sandbox_id"] == "sandbox-abc-123"

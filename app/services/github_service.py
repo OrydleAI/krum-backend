@@ -152,9 +152,6 @@ class GitHubService:
             "base": base_branch,
         }
 
-        if labels:
-            payload["labels"] = labels
-
         try:
             response = await self._client.post(
                 f"/repos/{owner}/{repo}/pulls",
@@ -184,6 +181,24 @@ class GitHubService:
             if not pr_url:
                 raise GitHubPRCreationError("GitHub API response missing 'html_url' field")
 
+            # PR labels are applied through the Issues API after PR creation.
+            pr_number = data.get("number")
+            if labels and isinstance(pr_number, int):
+                await self._add_labels_to_issue(
+                    token=token,
+                    owner=owner,
+                    repo=repo,
+                    issue_number=pr_number,
+                    labels=labels,
+                )
+            elif labels:
+                logger.warning(
+                    "PR created but labels not applied because PR number is missing (owner=%s, repo=%s, head=%s)",
+                    owner,
+                    repo,
+                    head_branch,
+                )
+
             logger.info(
                 "PR created successfully: %s (owner=%s, repo=%s, head=%s, base=%s)",
                 pr_url, owner, repo, head_branch, base_branch
@@ -197,6 +212,48 @@ class GitHubService:
         except Exception as e:
             logger.error("Error communicating with GitHub for PR creation: %s", e, exc_info=True)
             raise GitHubPRCreationError(f"GitHub communication error: {str(e)}") from e
+
+    async def _add_labels_to_issue(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        issue_number: int,
+        labels: list[str],
+    ) -> None:
+        """Apply labels to a PR via the GitHub Issues API endpoint."""
+        if not labels:
+            return
+
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+        try:
+            response = await self._client.post(
+                f"/repos/{owner}/{repo}/issues/{issue_number}/labels",
+                headers=headers,
+                json={"labels": labels},
+            )
+            if response.status_code not in (200, 201):
+                logger.warning(
+                    "Failed to apply labels to PR issue #%s (%s/%s): status=%s body=%s",
+                    issue_number,
+                    owner,
+                    repo,
+                    response.status_code,
+                    response.text,
+                )
+        except Exception as e:
+            logger.warning(
+                "Error applying labels to PR issue #%s (%s/%s): %s",
+                issue_number,
+                owner,
+                repo,
+                e,
+            )
 
     async def get_pr_by_branch(
         self,
@@ -248,6 +305,10 @@ class GitHubService:
                 logger.error("GitHub auth failed looking up PR (401)")
                 raise DomainGitHubAuthError("Invalid GitHub token")
 
+            if response.status_code == 403:
+                logger.error("GitHub permission denied looking up PR (403): %s", response.text)
+                raise DomainGitHubAuthError("Insufficient GitHub permissions")
+
             if response.status_code != 200:
                 logger.error("GitHub PR lookup failed (%s): %s", response.status_code, response.text)
                 return None
@@ -297,6 +358,8 @@ class GitHubService:
         Raises:
             GitHubPRCreationError: If PR creation fails.
         """
+        from app.domain.projects.exceptions import GitHubPRCreationError
+
         # Check if PR already exists
         existing_pr_url = await self.get_pr_by_branch(
             token, owner, repo, head_branch, base_branch
@@ -306,9 +369,23 @@ class GitHubService:
             logger.info("Existing PR found: %s (reusing)", existing_pr_url)
             return existing_pr_url, False
 
-        # PR doesn't exist, create it
-        new_pr_url = await self.create_pr_from_agent_branch(
-            token, owner, repo, head_branch, base_branch, title, body, labels
-        )
-
-        return new_pr_url, True
+        # PR doesn't exist, create it. If another request races and creates it first,
+        # fall back to lookup and return existing URL.
+        try:
+            new_pr_url = await self.create_pr_from_agent_branch(
+                token, owner, repo, head_branch, base_branch, title, body, labels
+            )
+            return new_pr_url, True
+        except GitHubPRCreationError as e:
+            error_text = str(e).lower()
+            if "already exists" in error_text or "a pull request already exists" in error_text:
+                raced_pr_url = await self.get_pr_by_branch(
+                    token, owner, repo, head_branch, base_branch
+                )
+                if raced_pr_url:
+                    logger.info(
+                        "Detected PR creation race, returning existing PR: %s",
+                        raced_pr_url,
+                    )
+                    return raced_pr_url, False
+            raise
