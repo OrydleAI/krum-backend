@@ -1,9 +1,18 @@
-# Krum GitHub Integration — Architecture Document
+# Krum GitHub Integration — Architecture & Testing Guide
 
-**Version:** 4.0  
-**Status:** Production (Live)  
-**Audience:** Engineering Team & Leadership  
+**Version:** 5.0  
+**Status:** Production (Live) + Phase 5 Complete  
+**Last Updated:** March 16, 2026  
+**Audience:** Engineering Team & Code Reviewers  
 **Classification:** Internal
+
+---
+
+## Quick Links
+
+- **Backend Repo:** [krum-backend](https://github.com/OrydleAI/krum-backend)
+- **Frontend Repo:** [krum-ui](https://github.com/OrydleAI/krum-ui)
+- **LangGraph Server:** [krum-langgraph](https://github.com/OrydleAI/krum-langgraph)
 
 ---
 
@@ -15,17 +24,16 @@
 4. [High-Level Architecture](#4-high-level-architecture)
 5. [FastAPI Backend — Clean Architecture](#5-fastapi-backend--clean-architecture)
 6. [Core Components](#6-core-components)
-7. [GitHub Integration Design](#7-github-integration-design)
-8. [Sandbox Execution Flow](#8-sandbox-execution-flow)
-9. [LangGraph Agent — Role & Boundaries](#9-langgraph-agent--role--boundaries)
-10. [Git Operations Workflow](#10-git-operations-workflow)
-11. [Frontend Experience](#11-frontend-experience)
+7. [Phase 5: Webhook & Completion (NEW)](#7-phase-5-webhook--completion-new)
+8. [GitHub Integration Design](#8-github-integration-design)
+9. [Sandbox Execution Flow](#9-sandbox-execution-flow)
+10. [LangGraph Agent — Role & Boundaries](#10-langgraph-agent--role--boundaries)
+11. [Git Operations Workflow](#11-git-operations-workflow)
 12. [Security Model](#12-security-model)
 13. [Failure Handling](#13-failure-handling)
-14. [Database Schema](#14-database-schema)
-15. [Next Changes To Make](#15-next-changes-to-make)
-16. [Token Refresh Strategy](#16-token-refresh-strategy)
-17. [Future Improvements](#17-future-improvements)
+14. [Manual Testing Guide](#14-manual-testing-guide)
+15. [Deployment Checklist](#15-deployment-checklist)
+16. [Next Changes To Make](#16-next-changes-to-make)
 
 ---
 

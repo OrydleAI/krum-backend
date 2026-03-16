@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import AsyncClient, ASGITransport
 
+from app.api.deps import get_current_user_from_headers
 from app.core.config import get_settings
 from app.main import app
 from app.schemas.langgraph import LangGraphRunResponse
@@ -25,6 +26,18 @@ async def test_client():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+@pytest.fixture(autouse=True)
+def override_current_user_dependency():
+    """Bypass header/db auth checks so these tests only validate Phase 4 flow."""
+
+    async def _override_current_user():
+        return MagicMock(id=1, email="test@example.com")
+
+    app.dependency_overrides[get_current_user_from_headers] = _override_current_user
+    yield
+    app.dependency_overrides.pop(get_current_user_from_headers, None)
 
 
 @pytest.fixture
