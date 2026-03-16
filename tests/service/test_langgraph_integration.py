@@ -5,7 +5,8 @@ Tests the full orchestration flow:
 1. Sandbox creation with token injection
 2. LangGraph handoff trigger
 3. Success and failure scenarios
-4. Retry and circuit breaker behavior in integrated setting
+4. Error cleanup (sandbox destruction on failure)
+5. Parameter passing (instruction, agent_branch, thread_id)
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -135,6 +136,9 @@ class TestLangGraphIntegrationHappyPath:
                 user_id=456,
                 instruction=request.instruction,
             )
+        
+        # Verify sandbox was destroyed after the failure
+        mocks["sandbox_repo"].destroy.assert_called()
 
 
 class TestLangGraphIntegrationErrorHandling:
@@ -157,6 +161,9 @@ class TestLangGraphIntegrationErrorHandling:
                 user_id=456,
                 instruction="Test",
             )
+        
+        # Verify sandbox was destroyed on timeout
+        mocks["sandbox_repo"].destroy.assert_called()
 
     async def test_validation_error_cleanup(
         self,
@@ -175,6 +182,9 @@ class TestLangGraphIntegrationErrorHandling:
                 user_id=456,
                 instruction="Test",
             )
+        
+        # Verify sandbox was destroyed on validation error
+        mocks["sandbox_repo"].destroy.assert_called()
 
     async def test_generic_error_cleanup(
         self,
@@ -193,6 +203,9 @@ class TestLangGraphIntegrationErrorHandling:
                 user_id=456,
                 instruction="Test",
             )
+        
+        # Verify sandbox was destroyed on generic error
+        mocks["sandbox_repo"].destroy.assert_called()
 
 
 class TestLangGraphIntegrationCallParameters:
@@ -216,6 +229,6 @@ class TestLangGraphIntegrationCallParameters:
         # Verify LangGraph service was called
         assert mocks["langgraph_service"].trigger_programmer_run.called
         
-        # Get call arguments - instruction parameter should be there
+        # Get call arguments - instruction parameter should match
         call_kwargs = mocks["langgraph_service"].trigger_programmer_run.call_args[1]
-        assert "instruction" in call_kwargs or "instruction" in str(call_kwargs)
+        assert call_kwargs.get("instruction") == instruction_text

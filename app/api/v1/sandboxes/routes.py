@@ -5,6 +5,7 @@ Provides endpoints for sandbox lifecycle management, file operations,
 and command execution.
 """
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, HTTPException, status
@@ -38,6 +39,7 @@ from app.schemas.sandbox import (
 )
 from app.services.sandbox_service import SandboxService
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -145,9 +147,15 @@ async def create_sandbox(
             detail="Agent orchestration failed",
         )
     except Exception as e:
+        # Log full error details server-side, return generic message to client
+        logger.exception(
+            "Unexpected error during sandbox creation for project %s: %s",
+            project_id,
+            exc_info=e,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create sandbox: {str(e)}",
+            detail="Failed to create sandbox",
         )
 
 

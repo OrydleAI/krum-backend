@@ -390,16 +390,21 @@ class SandboxService:
             # ===== Phase 4: Agent Handoff with LangGraph Trigger =====
             # After sandbox is successfully created and token is injected,
             # trigger the programmer agent execution on LangGraph.
+            # First, validate that project has a thread_id BEFORE proceeding with LangGraph
+            thread_id = project.latest_thread_id
+            if not thread_id:
+                # Clean up the orphaned sandbox before raising
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                raise ProjectNotFoundError(
+                    f"Project {project_id} has no thread_id; cannot trigger agent execution"
+                )
+            
             try:
                 # Use provided instruction or default to project name
                 effective_instruction = instruction or project.name or f"Implementation for project {project_id}"
-                
-                # Get thread ID from project (must exist for handoff)
-                thread_id = project.latest_thread_id
-                if not thread_id:
-                    raise ProjectNotFoundError(
-                        f"Project {project_id} has no thread_id; cannot trigger agent execution"
-                    )
                 
                 logger.info(
                     "Triggering LangGraph agent for project %s, sandbox %s, thread %s",
@@ -417,7 +422,7 @@ class SandboxService:
                 
                 # Update sandbox status to "queued" (waiting for agent to start executing)
                 await self.sandbox_repo.update(
-                    sandbox.sandbox_id,
+                    sandbox.id,
                     {"sandbox_state": "queued"},
                 )
                 await self.db.commit()
@@ -436,7 +441,7 @@ class SandboxService:
                 
                 # Mark sandbox as failed
                 await self.sandbox_repo.update(
-                    sandbox.sandbox_id,
+                    sandbox.id,
                     {"sandbox_state": "failed", "error_message": str(e)},
                 )
                 await self.db.commit()
@@ -459,7 +464,7 @@ class SandboxService:
                 
                 # Mark sandbox as failed
                 await self.sandbox_repo.update(
-                    sandbox.sandbox_id,
+                    sandbox.id,
                     {"sandbox_state": "failed", "error_message": str(e)},
                 )
                 await self.db.commit()
@@ -478,7 +483,7 @@ class SandboxService:
                 
                 # Mark sandbox as failed
                 await self.sandbox_repo.update(
-                    sandbox.sandbox_id,
+                    sandbox.id,
                     {"sandbox_state": "failed", "error_message": str(e)},
                 )
                 await self.db.commit()

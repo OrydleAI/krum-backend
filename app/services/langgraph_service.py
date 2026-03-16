@@ -11,6 +11,8 @@ Handles all communication with LangGraph server including:
 
 import asyncio
 import logging
+import threading
+import time
 from typing import Optional
 
 import httpx
@@ -30,18 +32,96 @@ from app.schemas.langgraph import (
 )
 
 
+# Circuit breaker shared state (module-level singleton)
+class CircuitBreakerState:
+    """Thread-safe circuit breaker state shared across all LangGraphService instances."""
+    
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._consecutive_failures = 0
+        self._is_circuit_open = False
+        self._last_failure_time = None
+        self._open_timeout_seconds = 30  # Stay open for 30s before trying half-open
+    
+    def reset(self) -> None:
+        """Reset circuit breaker to initial state (for testing)."""
+        with self._lock:
+            self._consecutive_failures = 0
+            self._is_circuit_open = False
+            self._last_failure_time = None
+    
+    def check_and_fail(self, threshold: int) -> bool:
+        """Check if circuit is open and increment failure count. Returns True if open."""
+        with self._lock:
+            # Check if we should try to recover (half-open state)
+            if self._is_circuit_open and self._last_failure_time:
+                time_since_failure = time.time() - self._last_failure_time
+                if time_since_failure > self._open_timeout_seconds:
+                    # Try to recover (half-open)
+                    self._is_circuit_open = False
+                    self._consecutive_failures = 0
+                    return False
+                else:
+                    # Still open
+                    return True
+            
+            # Not open, increment failure counter
+            self._consecutive_failures += 1
+            self._last_failure_time = time.time()
+            
+            if self._consecutive_failures >= threshold:
+                self._is_circuit_open = True
+            
+            return False  # Not immediately open, let the caller process it
+    
+    def success(self) -> None:
+        """Reset circuit breaker on success."""
+        with self._lock:
+            self._consecutive_failures = 0
+            self._is_circuit_open = False
+            self._last_failure_time = None
+    
+    def is_open(self) -> bool:
+        """Check if circuit is currently open."""
+        with self._lock:
+            if self._is_circuit_open and self._last_failure_time:
+                time_since_failure = time.time() - self._last_failure_time
+                if time_since_failure > self._open_timeout_seconds:
+                    # Expired timeout, transition to half-open
+                    return False
+            return self._is_circuit_open
+    
+    def get_state(self) -> tuple:
+        """Get current state for logging."""
+        with self._lock:
+            return (self._consecutive_failures, self._is_circuit_open)
+    
+    def reset(self) -> None:
+        """Reset circuit breaker to initial state (for testing)."""
+        with self._lock:
+            self._consecutive_failures = 0
+            self._is_circuit_open = False
+            self._last_failure_time = None
+
+
+# Global circuit breaker instance
+_circuit_breaker = CircuitBreakerState()
+
+
 class LangGraphService:
     """
     Service for triggering and managing LangGraph agent execution runs.
     
-    Owns all LangGraph API communication, retry logic, timeout handling,
-    and circuit breaker state. Ensures resilience against transient failures
-    while fast-failing on validation errors.
+    Owns all LangGraph API communication, retry logic, timeout handling.
+    Circuit breaker state is shared across all instances via module-level singleton.
     
-    Circuit breaker pattern:
+    Ensures resilience against transient failures while fast-failing on validation errors.
+    
+    Circuit breaker pattern (shared across all instances):
     - Tracks consecutive failures to LangGraph
     - Fails fast (raises LangGraphUnavailableError immediately) if threshold exceeded
     - Resets counter on successful response
+    - After 30s timeout, enters half-open state to allow probe request
     
     Retry strategy:
     - Exponential backoff: 1s, 5s, 25s (3 retries, 4 attempts total)
@@ -62,10 +142,7 @@ class LangGraphService:
         """
         self.settings = settings or get_settings()
         self.logger = logger or logging.getLogger(__name__)
-        
-        # Circuit breaker state
-        self._consecutive_failures: int = 0
-        self._is_circuit_open: bool = False
+        # Circuit breaker state is shared as module-level singleton
     
     async def trigger_programmer_run(
         self,
@@ -103,13 +180,15 @@ class LangGraphService:
             "project_id": project_id,
             "sandbox_id": sandbox_id,
             "thread_id": thread_id,
-            "user_id": user_id,
         }
+        # Note: user_id omitted from logs to prevent PII leakage (email address)
         
         # Check circuit breaker before attempting
-        if self._is_circuit_open:
+        if _circuit_breaker.is_open():
+            failures, _ = _circuit_breaker.get_state()
             self.logger.warning(
-                "LangGraph circuit breaker is open; failing fast",
+                "LangGraph circuit breaker is open (failures: %d); failing fast",
+                failures,
                 extra=context,
             )
             raise LangGraphUnavailableError(
@@ -148,8 +227,7 @@ class LangGraphService:
                 )
                 
                 # Success: reset circuit breaker and return
-                self._consecutive_failures = 0
-                self._is_circuit_open = False
+                _circuit_breaker.success()
                 self.logger.info(
                     f"LangGraph run triggered successfully; run_id={response.run_id}",
                     extra=context,
@@ -173,11 +251,14 @@ class LangGraphService:
                     await asyncio.sleep(backoff_delay)
                 else:
                     # All retries exhausted: update circuit breaker and raise
-                    self._consecutive_failures += 1
-                    if self._consecutive_failures >= self.settings.langgraph_circuit_breaker_threshold:
-                        self._is_circuit_open = True
+                    was_already_open = _circuit_breaker.check_and_fail(
+                        self.settings.langgraph_circuit_breaker_threshold
+                    )
+                    failures, is_open = _circuit_breaker.get_state()
+                    
+                    if is_open and not was_already_open:
                         self.logger.error(
-                            f"LangGraph circuit breaker tripped after {self._consecutive_failures} consecutive failures",
+                            f"LangGraph circuit breaker tripped after {failures} consecutive failures",
                             extra=context,
                         )
                     
@@ -262,7 +343,7 @@ class LangGraphService:
                     detail = f"Unexpected status {response.status_code}: {response.text}"
                     raise LangGraphError(detail)
         
-        except asyncio.TimeoutError as e:
+        except httpx.TimeoutException as e:
             # Request timed out
             raise LangGraphTimeoutError(
                 f"LangGraph request timed out after {self.settings.langgraph_request_timeout_seconds}s"

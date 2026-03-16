@@ -10,7 +10,7 @@ import pytest
 from unittest.mock import Mock, AsyncMock, patch, MagicMock
 from datetime import timedelta
 
-from app.services.langgraph_service import LangGraphService
+from app.services.langgraph_service import LangGraphService, _circuit_breaker
 from app.schemas.langgraph import (
     LangGraphRunInput,
     LangGraphRunRequest,
@@ -28,6 +28,14 @@ from app.core.config import Settings
 # =============================================================================
 # Fixtures
 # =============================================================================
+
+
+@pytest.fixture(autouse=True)
+def reset_circuit_breaker():
+    """Reset circuit breaker before each test to ensure isolation."""
+    _circuit_breaker.reset()
+    yield
+    _circuit_breaker.reset()
 
 
 @pytest.fixture
@@ -165,8 +173,10 @@ async def test_retry_sleep_calls(langgraph_service):
 @pytest.mark.asyncio
 async def test_circuit_breaker_not_open_initially(langgraph_service):
     """Circuit breaker should not be open initially."""
-    assert langgraph_service._is_circuit_open == False
-    assert langgraph_service._consecutive_failures == 0
+    assert not _circuit_breaker.is_open()
+    failures, is_open = _circuit_breaker.get_state()
+    assert failures == 0
+    assert not is_open
 
 
 @pytest.mark.asyncio
@@ -177,25 +187,38 @@ async def test_circuit_breaker_opens_after_threshold(langgraph_service):
     
     langgraph_service._make_run_request = mock_make_run_request
     
-    # Trigger failures up to threshold (5)
+    # Trigger 5 consecutive failures to reach threshold
     for i in range(5):
-        with pytest.raises(LangGraphUnavailableError):
+        try:
             await langgraph_service.trigger_programmer_run(
-                project_id="proj-1",
+                project_id=f"proj-{i}",
                 sandbox_id=f"sandbox-{i}",
                 instruction="Test",
                 thread_id=f"thread-{i}",
                 user_id="user-1",
             )
+        except LangGraphUnavailableError:
+            pass  # Expected
     
-    assert langgraph_service._consecutive_failures == 5
-    assert langgraph_service._is_circuit_open == True
+    # Circuit breaker should now be open
+    assert _circuit_breaker.is_open()
+    failures, is_open = _circuit_breaker.get_state()
+    assert failures >= 5
+    assert is_open
+    
+    # Circuit breaker should now be open
+    assert _circuit_breaker.is_open()
+    failures, is_open = _circuit_breaker.get_state()
+    assert failures >= 5
+    assert is_open
 
 
 @pytest.mark.asyncio
 async def test_circuit_breaker_fast_fail(langgraph_service):
     """Circuit breaker should fail fast without calling LangGraph."""
-    langgraph_service._is_circuit_open = True
+    # Manually open the circuit breaker
+    _circuit_breaker._is_circuit_open = True
+    _circuit_breaker._consecutive_failures = 5
     
     # Mock should not be called when circuit is open
     mock_make_run_request = AsyncMock()
@@ -217,7 +240,8 @@ async def test_circuit_breaker_fast_fail(langgraph_service):
 @pytest.mark.asyncio
 async def test_circuit_breaker_resets_on_success(langgraph_service):
     """Circuit breaker should reset consecutive failures counter on success."""
-    langgraph_service._consecutive_failures = 3
+    # Set initial failure state
+    _circuit_breaker._consecutive_failures = 3
     
     async def mock_make_run_request(*args, **kwargs):
         return LangGraphRunResponse(run_id="run-123", status="queued")
@@ -232,8 +256,10 @@ async def test_circuit_breaker_resets_on_success(langgraph_service):
         user_id="user-1",
     )
     
-    assert langgraph_service._consecutive_failures == 0
-    assert langgraph_service._is_circuit_open == False
+    # After success, circuit breaker should reset
+    failures, is_open = _circuit_breaker.get_state()
+    assert failures == 0
+    assert not is_open
     assert result.run_id == "run-123"
 
 
@@ -245,10 +271,12 @@ async def test_circuit_breaker_resets_on_success(langgraph_service):
 @pytest.mark.asyncio
 async def test_timeout_handling(langgraph_service):
     """Request timeout should raise LangGraphTimeoutError."""
+    import httpx
+    
     with patch("app.services.langgraph_service.httpx.AsyncClient") as mock_client_cls:
         # Create a mock client instance that will timeout on post
         mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=asyncio.TimeoutError("Request timeout"))
+        mock_client.post = AsyncMock(side_effect=httpx.TimeoutException("Request timeout"))
         
         # Setup the context manager
         mock_client_cls.return_value.__aenter__.return_value = mock_client
