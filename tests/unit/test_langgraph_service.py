@@ -71,30 +71,25 @@ def test_langgraph_run_input_valid():
     input_data = LangGraphRunInput(
         sandbox_id="sandbox-123",
         instruction="Apply requested changes",
-        agent_branch="krum/agent/sandbox-123",
     )
     assert input_data.sandbox_id == "sandbox-123"
     assert input_data.instruction == "Apply requested changes"
-    assert input_data.agent_branch == "krum/agent/sandbox-123"
 
 
-def test_langgraph_run_input_invalid_branch_no_prefix():
-    """Invalid agent_branch (missing krum/agent/ prefix) should raise validation error."""
-    with pytest.raises(ValueError, match="must start with 'krum/agent/'"):
+def test_langgraph_run_input_empty_sandbox_id():
+    """Empty sandbox_id should raise validation error."""
+    with pytest.raises(ValueError):
         LangGraphRunInput(
-            sandbox_id="sandbox-123",
+            sandbox_id="",
             instruction="Apply requested changes",
-            agent_branch="main",
         )
 
 
-def test_langgraph_run_input_invalid_branch_missing_sandbox_id():
-    """Invalid agent_branch (missing sandbox ID) should raise validation error."""
-    with pytest.raises(ValueError, match="must include a sandbox ID"):
+def test_langgraph_run_input_missing_sandbox_id():
+    """Missing sandbox_id should raise validation error."""
+    with pytest.raises(ValueError):
         LangGraphRunInput(
-            sandbox_id="sandbox-123",
             instruction="Apply requested changes",
-            agent_branch="krum/agent/",
         )
 
 
@@ -104,7 +99,6 @@ def test_langgraph_run_input_empty_instruction():
         LangGraphRunInput(
             sandbox_id="sandbox-123",
             instruction="",
-            agent_branch="krum/agent/sandbox-123",
         )
 
 
@@ -113,7 +107,6 @@ def test_langgraph_run_request_structure():
     run_input = LangGraphRunInput(
         sandbox_id="sandbox-123",
         instruction="Apply changes",
-        agent_branch="krum/agent/sandbox-123",
     )
     request = LangGraphRunRequest(input=run_input)
     assert request.assistant_id == "programmer"

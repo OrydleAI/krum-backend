@@ -122,8 +122,9 @@ async def completion_callback(
                 repo_name = None  # TODO: Get from project.github_repo_name (when added)
 
                 if installation_token and owner and repo_name:
-
-                    agent_branch = f"krum/agent/{payload.sandbox_id}"
+                    # Use agent-reported branch (agent autonomously decided this)
+                    # No fallback: if agent didn't report, it's an error in the agent layer
+                    agent_branch = payload.agent_branch
                     base_branch = settings.github_completion_pr_base_branch
 
                     pr_title = f"Agent completion: {project.name} (sandbox {payload.sandbox_id[:8]})"

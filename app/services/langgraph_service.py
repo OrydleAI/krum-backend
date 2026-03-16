@@ -148,13 +148,19 @@ class LangGraphService:
         """
         Trigger a programmer agent run in LangGraph.
         
-        This is the main entry point for handing off execution to LangGraph
-        after a sandbox is provisioned and token is injected.
+        Hands off execution to the agent after sandbox provisioning and token injection.
+        The backend provides only the execution context; the agent autonomously decides:
+        - Which branch to work on
+        - How to structure its work  
+        - Which tasks to execute and in what order
+        
+        ARCHITECTURAL CHANGE: This method no longer enforces branch naming or workflow
+        decisions. Those decisions now belong entirely to the agent layer.
         
         Args:
             project_id: Project ID (for logging context)
             sandbox_id: Daytona sandbox ID where agent will execute
-            instruction: Task instruction for the agent
+            instruction: Task instruction for the agent (WHAT to do)
             thread_id: LangGraph thread ID for this conversation
             user_id: User who requested the execution (for logging/auditing)
         
@@ -194,7 +200,13 @@ class LangGraphService:
             run_input = LangGraphRunInput(
                 sandbox_id=sandbox_id,
                 instruction=instruction,
-                agent_branch=f"krum/agent/{sandbox_id}",
+                # NOTE: agent_branch is NOT provided here.
+                # The agent autonomously decides its branch strategy based on:
+                # - Workspace analysis
+                # - Task requirements  
+                # - Conflict avoidance
+                # This preserves the User → Agent → System design pattern
+                # where the backend provides infrastructure, not control.
             )
             request_payload = LangGraphRunRequest(input=run_input)
         except ValueError as e:

@@ -177,7 +177,20 @@ class FullFileTreeResponse(BaseModel):
 
 
 class CompletionCallbackRequest(BaseModel):
-    """Request from LangGraph to notify FastAPI of agent completion."""
+    """Request from LangGraph to notify FastAPI of agent completion.
+    
+    ARCHITECTURAL REQUIREMENT: The agent MUST report which branch it worked on
+    via the agent_branch field. This enforces:
+    - Agent autonomy: agent decides and communicates its strategy
+    - Backend trust: backend doesn't assume or guess branch names
+    - Correctness: PR creation uses agent's actual decision, not fallback
+    
+    This preserves User → Agent → System design:
+    - User specifies intent (instruction)
+    - Agent decides execution strategy (branch, tasks, commits)
+    - Agent reports outcomes (agent_branch, exit_code, output)
+    - Backend processes results using agent's reported values (no guessing)
+    """
 
     sandbox_id: str = Field(
         ...,
@@ -187,6 +200,11 @@ class CompletionCallbackRequest(BaseModel):
     exit_code: int = Field(
         ...,
         description="Agent execution exit code (0=success, non-zero=failure)",
+    )
+    agent_branch: str = Field(
+        ...,
+        description="REQUIRED: Git branch where agent pushed work. Must be decided and reported by the agent (e.g., 'krum/agent/sandbox-123', 'feature/auth', or other strategy). Backend does NOT assume or fallback.",
+        min_length=1,
     )
     agent_output: Optional[str] = Field(
         default=None,

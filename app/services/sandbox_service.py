@@ -420,7 +420,14 @@ class SandboxService:
                     project_id, sandbox.id, thread_id,
                 )
                 
-                # Trigger LangGraph run - this is where FastAPI hands off to the agent
+                # Hand off to agent with execution context only (WHAT to do).
+                # The agent will autonomously decide:
+                # - Which branch to work on
+                # - How to structure and execute the work
+                # - When and how to commit/push results
+                # This preserves User → Agent → System architecture where:
+                # User specifies intent, Agent decides execution strategy,
+                # Backend provides infrastructure only.
                 await self.langgraph_service.trigger_programmer_run(
                     project_id=str(project_id),
                     sandbox_id=sandbox.id,

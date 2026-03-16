@@ -14,6 +14,18 @@ class LangGraphRunInput(BaseModel):
     
     This represents the task context and sandbox reference that
     the agent receives when it starts executing inside the sandbox.
+    
+    ARCHITECTURAL DECISION: agent_branch is NOT provided by the backend.
+    The agent autonomously decides which branch to work on based on:
+    - Task analysis and scope
+    - Repository conventions
+    - Workflow requirements
+    - Conflict avoidance with other agents
+    
+    This ensures the User → Agent → System design pattern where:
+    - User specifies WHAT they want (instruction)
+    - Agent decides HOW to execute it (including branch strategy)
+    - Backend provides infrastructure (sandbox, git APIs, execution environment)
     """
     
     sandbox_id: str = Field(
@@ -26,24 +38,6 @@ class LangGraphRunInput(BaseModel):
         description="Task instruction for the programmer agent to execute",
         min_length=1,
     )
-    agent_branch: str = Field(
-        ..., 
-        description="Git branch name for the agent to create and push to (format: krum/agent/<sandbox_id>)",
-    )
-
-    @field_validator("agent_branch")
-    @classmethod
-    def validate_agent_branch(cls, v: str) -> str:
-        """Ensure agent_branch follows the required format: krum/agent/<sandbox_id>."""
-        if not v.startswith("krum/agent/"):
-            raise ValueError(
-                f"agent_branch must start with 'krum/agent/', got: {v}"
-            )
-        if len(v) <= len("krum/agent/"):
-            raise ValueError(
-                "agent_branch must include a sandbox ID after 'krum/agent/' prefix"
-            )
-        return v
 
 
 class LangGraphRunRequest(BaseModel):
