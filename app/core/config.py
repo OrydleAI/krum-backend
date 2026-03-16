@@ -133,6 +133,16 @@ class Settings(BaseSettings):
         alias="GITHUB_API_BASE_URL",
         description="GitHub REST API base URL.",
     )
+    github_completion_pr_base_branch: str = Field(
+        default="main",
+        alias="GITHUB_COMPLETION_PR_BASE_BRANCH",
+        description="Target branch for completion PRs created from agent branches (e.g., 'main', 'develop').",
+    )
+    github_completion_pr_labels: list[str] = Field(
+        default=["ai-generated", "agent-completion"],
+        alias="GITHUB_COMPLETION_PR_LABELS",
+        description="Labels to apply to PRs created on agent completion (comma-separated or JSON array).",
+    )
 
     # Frontend
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
@@ -147,6 +157,13 @@ class Settings(BaseSettings):
         default=60,
         alias="GITHUB_TOKEN_RATE_LIMIT_PER_HOUR",
         description="Per-installation GitHub token issuance limit per hour.",
+    )
+
+    # Background Workers
+    sandbox_cleanup_queue_name: str = Field(
+        default="sandbox_destruction",
+        alias="SANDBOX_CLEANUP_QUEUE_NAME",
+        description="Queue name for async sandbox destruction jobs.",
     )
 
     # Daytona
@@ -234,6 +251,24 @@ class Settings(BaseSettings):
                     pass
             # Fall back to comma-separated
             return [origin.strip() for origin in v.split(",")]
+        return v
+
+    @field_validator("github_completion_pr_labels", mode="before")
+    @classmethod
+    def parse_github_pr_labels(cls, v: str | list[str]) -> list[str]:
+        """Parse GitHub PR labels from JSON array or comma-separated string."""
+        import json
+        
+        if isinstance(v, str):
+            # Try to parse as JSON first
+            v = v.strip()
+            if v.startswith("["):
+                try:
+                    return json.loads(v)
+                except json.JSONDecodeError:
+                    pass
+            # Fall back to comma-separated
+            return [label.strip() for label in v.split(",")]
         return v
 
     @property

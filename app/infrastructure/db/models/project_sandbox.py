@@ -58,6 +58,13 @@ class ProjectSandboxModel(Base):
         DateTime(timezone=True), nullable=True
     )
     auto_stop_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    
+    # GitHub Integration & Completion Tracking
+    pr_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    completion_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Relationships
     project = relationship("ProjectModel", back_populates="sandbox")

@@ -71,3 +71,23 @@ class LangGraphValidationError(LangGraphError):
 class LangGraphTimeoutError(LangGraphError):
     """LangGraph request timed out."""
     pass
+
+
+class GitHubPRCreationError(Exception):
+    """Base exception for GitHub PR creation failures."""
+    pass
+
+
+class GitHubPRAlreadyExistsError(GitHubPRCreationError):
+    """PR already exists for the agent branch."""
+    pass
+
+
+class GitHubAuthError(GitHubPRCreationError):
+    """GitHub authentication or authorization failed (invalid token, insufficient permissions)."""
+    pass
+
+
+class WebhookValidationError(Exception):
+    """GitHub webhook payload validation failed (invalid signature or malformed payload)."""
+    pass

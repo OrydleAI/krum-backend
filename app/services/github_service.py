@@ -102,3 +102,213 @@ class GitHubService:
     async def close(self):
         """Close the underlying HTTP client."""
         await self._client.aclose()
+
+    async def create_pr_from_agent_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        head_branch: str,
+        base_branch: str,
+        title: str,
+        body: str,
+        labels: Optional[list[str]] = None,
+    ) -> str:
+        """
+        Create a pull request from agent branch to base branch.
+
+        Args:
+            token: GitHub installation access token (not app JWT).
+            owner: Repository owner username/org.
+            repo: Repository name.
+            head_branch: Source branch (agent branch, e.g., 'krum/agent/sandbox-123').
+            base_branch: Target branch (e.g., 'main', 'develop').
+            title: PR title.
+            body: PR description body.
+            labels: Optional list of labels to apply to the PR.
+
+        Returns:
+            PR URL (e.g., 'https://github.com/owner/repo/pull/123').
+
+        Raises:
+            GitHubPRCreationError: If PR creation fails.
+            GitHubAuthError: If token is invalid or insufficient permissions.
+        """
+        from app.domain.projects.exceptions import (
+            GitHubPRCreationError,
+            GitHubAuthError as DomainGitHubAuthError,
+        )
+
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+        payload = {
+            "title": title,
+            "body": body,
+            "head": head_branch,
+            "base": base_branch,
+        }
+
+        if labels:
+            payload["labels"] = labels
+
+        try:
+            response = await self._client.post(
+                f"/repos/{owner}/{repo}/pulls",
+                headers=headers,
+                json=payload,
+            )
+
+            if response.status_code == 401:
+                logger.error("GitHub auth failed for PR creation (401): %s", response.text)
+                raise DomainGitHubAuthError("Invalid GitHub token or insufficient permissions")
+
+            if response.status_code == 403:
+                logger.error("GitHub permission denied for PR creation (403): %s", response.text)
+                raise DomainGitHubAuthError("Insufficient permissions to create PR")
+
+            if response.status_code == 422:
+                # Typically validation error (e.g., branch doesn't exist)
+                logger.error("GitHub PR creation validation failed (422): %s", response.text)
+                raise GitHubPRCreationError(f"PR creation validation failed: {response.text}")
+
+            if response.status_code != 201:
+                logger.error("GitHub PR creation failed (%s): %s", response.status_code, response.text)
+                raise GitHubPRCreationError(f"PR creation failed: {response.text}")
+
+            data = response.json()
+            pr_url = data.get("html_url", "")
+            if not pr_url:
+                raise GitHubPRCreationError("GitHub API response missing 'html_url' field")
+
+            logger.info(
+                "PR created successfully: %s (owner=%s, repo=%s, head=%s, base=%s)",
+                pr_url, owner, repo, head_branch, base_branch
+            )
+            return pr_url
+
+        except DomainGitHubAuthError:
+            raise
+        except GitHubPRCreationError:
+            raise
+        except Exception as e:
+            logger.error("Error communicating with GitHub for PR creation: %s", e, exc_info=True)
+            raise GitHubPRCreationError(f"GitHub communication error: {str(e)}") from e
+
+    async def get_pr_by_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        head_branch: str,
+        base_branch: str,
+    ) -> Optional[str]:
+        """
+        Check if a PR already exists for the given branch combination.
+
+        Args:
+            token: GitHub installation access token.
+            owner: Repository owner.
+            repo: Repository name.
+            head_branch: Source branch to find PR for.
+            base_branch: Target branch.
+
+        Returns:
+            PR URL if found, None otherwise.
+
+        Raises:
+            GitHubAuthError: If token is invalid.
+        """
+        from app.domain.projects.exceptions import GitHubAuthError as DomainGitHubAuthError
+
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+        try:
+            # Query for open PRs with matching head branch
+            params = {
+                "head": f"{owner}:{head_branch}",
+                "base": base_branch,
+                "state": "open",
+            }
+
+            response = await self._client.get(
+                f"/repos/{owner}/{repo}/pulls",
+                headers=headers,
+                params=params,
+            )
+
+            if response.status_code == 401:
+                logger.error("GitHub auth failed looking up PR (401)")
+                raise DomainGitHubAuthError("Invalid GitHub token")
+
+            if response.status_code != 200:
+                logger.error("GitHub PR lookup failed (%s): %s", response.status_code, response.text)
+                return None
+
+            data = response.json()
+            if isinstance(data, list) and len(data) > 0:
+                # Return URL of the first matching PR
+                return data[0].get("html_url")
+
+            return None
+
+        except DomainGitHubAuthError:
+            raise
+        except Exception as e:
+            logger.error("Error looking up existing PR: %s", e, exc_info=True)
+            return None
+
+    async def get_or_create_pr(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        head_branch: str,
+        base_branch: str,
+        title: str,
+        body: str,
+        labels: Optional[list[str]] = None,
+    ) -> tuple[str, bool]:
+        """
+        Get existing PR or create new one (idempotent).
+
+        Args:
+            token: GitHub installation access token.
+            owner: Repository owner.
+            repo: Repository name.
+            head_branch: Source branch.
+            base_branch: Target branch.
+            title: PR title (used if creating).
+            body: PR description (used if creating).
+            labels: Labels to apply (used if creating).
+
+        Returns:
+            Tuple of (pr_url, was_created).
+            - pr_url: The PR URL.
+            - was_created: True if PR was newly created, False if returned existing PR.
+
+        Raises:
+            GitHubPRCreationError: If PR creation fails.
+        """
+        # Check if PR already exists
+        existing_pr_url = await self.get_pr_by_branch(
+            token, owner, repo, head_branch, base_branch
+        )
+
+        if existing_pr_url:
+            logger.info("Existing PR found: %s (reusing)", existing_pr_url)
+            return existing_pr_url, False
+
+        # PR doesn't exist, create it
+        new_pr_url = await self.create_pr_from_agent_branch(
+            token, owner, repo, head_branch, base_branch, title, body, labels
+        )
+
+        return new_pr_url, True

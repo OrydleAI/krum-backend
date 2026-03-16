@@ -169,3 +169,44 @@ class FullFileTreeResponse(BaseModel):
     entries: list[FileTreeEntry] = Field(..., description="Flat list of all entries")
     file_count: int = Field(..., description="Total number of files")
     folder_count: int = Field(..., description="Total number of folders")
+
+
+# =============================================================================
+# Completion Callback (Internal API)
+# =============================================================================
+
+
+class CompletionCallbackRequest(BaseModel):
+    """Request from LangGraph to notify FastAPI of agent completion."""
+
+    sandbox_id: str = Field(
+        ...,
+        min_length=1,
+        description="Daytona sandbox ID where agent executed",
+    )
+    exit_code: int = Field(
+        ...,
+        description="Agent execution exit code (0=success, non-zero=failure)",
+    )
+    agent_output: Optional[str] = Field(
+        default=None,
+        description="Agent logs or summary output (optional)",
+    )
+
+
+class CompletionCallbackResponse(BaseModel):
+    """Response from FastAPI after handling agent completion."""
+
+    completion_status: str = Field(
+        ...,
+        examples=["success", "failure", "success_no_pr"],
+        description="Final sandbox completion status",
+    )
+    pr_url: Optional[str] = Field(
+        default=None,
+        description="GitHub PR URL if created, None if creation skipped or failed",
+    )
+    message: str = Field(
+        ...,
+        description="Human-readable status message",
+    )
