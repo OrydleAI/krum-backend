@@ -70,6 +70,12 @@ class ProjectModel(Base):
     arch_canvas_version: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False
     )
+    github_owner: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
+    github_repo_name: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
 
     # Relationships
     user = relationship("UserModel", back_populates="projects")

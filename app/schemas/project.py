@@ -5,7 +5,7 @@ Project request/response schemas.
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ProjectCreate(BaseModel):
@@ -13,15 +13,30 @@ class ProjectCreate(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
+    github_owner: Optional[str] = Field(None, min_length=1, max_length=255)
+    github_repo_name: Optional[str] = Field(None, min_length=1, max_length=255)
 
     model_config = {
         "json_schema_extra": {
             "example": {
                 "name": "My Awesome Project",
                 "description": "A project to build something amazing",
+                "github_owner": "reactjs",
+                "github_repo_name": "react",
             }
         }
     }
+
+    @model_validator(mode="after")
+    def validate_github_repo(self) -> "ProjectCreate":
+        """Validate that github_owner and github_repo_name are provided together."""
+        has_owner = self.github_owner is not None
+        has_repo = self.github_repo_name is not None
+        if has_owner != has_repo:
+            raise ValueError(
+                "Both github_owner and github_repo_name must be provided together, or both must be None"
+            )
+        return self
 
 
 class ProjectSandboxResponse(BaseModel):
@@ -63,6 +78,8 @@ class ProjectResponse(BaseModel):
     langgraph_thread_count: int
     created_at: datetime
     updated_at: datetime
+    github_owner: Optional[str] = None
+    github_repo_name: Optional[str] = None
     sandbox: Optional[ProjectSandboxResponse] = None
     threads: list[ProjectThreadResponse] = []
 
@@ -78,6 +95,8 @@ class ProjectResponse(BaseModel):
                 "sandbox_id": "sandbox-123",
                 "latest_thread_id": "thread-456",
                 "langgraph_thread_count": 3,
+                "github_owner": "reactjs",
+                "github_repo_name": "react",
                 "created_at": "2026-01-26T10:00:00Z",
                 "updated_at": "2026-01-26T10:00:00Z",
                 "threads": [],

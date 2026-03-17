@@ -69,8 +69,15 @@ async def create_project(
             user_id=current_user.id,
             name=project_data.name,
             description=project_data.description,
+            github_owner=project_data.github_owner,
+            github_repo_name=project_data.github_repo_name,
         )
         return ProjectResponse.model_validate(project)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

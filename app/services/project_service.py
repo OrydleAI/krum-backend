@@ -26,18 +26,37 @@ class ProjectService:
         user_id: int,
         name: str,
         description: Optional[str] = None,
+        github_owner: Optional[str] = None,
+        github_repo_name: Optional[str] = None,
         create_sandbox: bool = True,
     ) -> ProjectModel:
         """
-        Create a new project with optional sandbox.
+        Create a new project with optional GitHub repository.
         
-        This performs a transaction to:
-        1. Create project in database
-        2. Optionally create sandbox record (actual Daytona creation handled separately)
+        Args:
+            user_id: User ID
+            name: Project name
+            description: Project description
+            github_owner: GitHub repository owner (must be paired with github_repo_name)
+            github_repo_name: GitHub repository name (must be paired with github_owner)
+            create_sandbox: Whether to create sandbox (handled separately)
+        
+        Raises:
+            ValueError: If only one of github_owner/github_repo_name is provided
         """
+        # Validate repo parameters
+        if (github_owner is None) != (github_repo_name is None):
+            raise ValueError(
+                "Both github_owner and github_repo_name must be provided together, or both must be None"
+            )
+        
         # Create project
         project = await self.project_repo.create(
-            user_id=user_id, name=name, description=description
+            user_id=user_id,
+            name=name,
+            description=description,
+            github_owner=github_owner,
+            github_repo_name=github_repo_name,
         )
 
         # Note: Actual Daytona sandbox creation will be handled by Daytona service

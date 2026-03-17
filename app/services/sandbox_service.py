@@ -370,6 +370,15 @@ class SandboxService:
                             pass
                         raise Exception(f"Failed to create working directory: {e}")
 
+            # ===== Auto-Clone Selected Repository =====
+            # If project has a selected GitHub repository, automatically clone it
+            if project.github_owner and project.github_repo_name:
+                await self._auto_clone_repository(
+                    sandbox=sandbox,
+                    project=project,
+                    project_id=project_id,
+                )
+
             # Store sandbox metadata in database (normalize state to 'running')
             normalized_state = self._normalize_state(sandbox.state) if sandbox.state else "running"
             sandbox_record = await self.sandbox_repo.create(
@@ -844,6 +853,91 @@ class SandboxService:
         else:
             logger.warning("Unknown Daytona state: %s", daytona_state)
             return state
+
+    async def _auto_clone_repository(
+        self,
+        sandbox,
+        project,
+        project_id: int,
+    ) -> None:
+        """
+        Automatically clone the project's selected GitHub repository into the sandbox.
+        
+        This method is called after the sandbox working directory is created but before
+        the agent handoff. It enables deterministic repo selection at project creation time
+        rather than relying on the agent to parse the instruction text.
+        
+        Args:
+            sandbox: Daytona sandbox object
+            project: ProjectModel with github_owner and github_repo_name set
+            project_id: Project ID for logging
+            
+        Note:
+            - If clone fails, logs a warning but does NOT fail sandbox creation
+            - Allows graceful degradation: agent can still work with empty directory
+            - Enables agent to override via instructions if needed
+        """
+        if not project.github_owner or not project.github_repo_name:
+            return  # Both must be set; validation enforced at schema level
+        
+        try:
+            from app.core.config import get_settings
+            settings = get_settings()
+            
+            repo_url = f"https://github.com/{project.github_owner}/{project.github_repo_name}"
+            clone_command = f"cd {settings.sandbox_work_dir} && git clone {repo_url} . --depth 1"
+            
+            logger.info(
+                "Auto-cloning repository %s/%s into sandbox %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+            )
+            
+            result = await self.daytona_repo.execute_command(
+                sandbox,
+                clone_command,
+                timeout=60,  # 60 seconds for clone timeout
+            )
+            
+            if result["exit_code"] == 0:
+                logger.info(
+                    "Successfully cloned %s/%s into sandbox %s",
+                    project.github_owner,
+                    project.github_repo_name,
+                    sandbox.id,
+                )
+            else:
+                # Clone failed - log error but don't fail sandbox creation
+                error_msg = result.get("result", "Unknown error")
+                logger.warning(
+                    "Failed to clone %s/%s into sandbox %s (exit code %d): %s",
+                    project.github_owner,
+                    project.github_repo_name,
+                    sandbox.id,
+                    result["exit_code"],
+                    error_msg,
+                )
+                # Continue gracefully - agent can still work or override
+                
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Clone timeout for %s/%s in sandbox %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+            )
+            # Continue gracefully - agent can still work
+            
+        except Exception as e:
+            logger.warning(
+                "Unexpected error auto-cloning %s/%s into sandbox %s: %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+                e,
+            )
+            # Continue gracefully - agent can still work
 
     async def start_sandbox(self, project_id: int, user_id: int) -> None:
         """
