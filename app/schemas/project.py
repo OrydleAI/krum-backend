@@ -13,8 +13,20 @@ class ProjectCreate(BaseModel):
 
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
-    github_owner: Optional[str] = Field(None, min_length=1, max_length=255)
-    github_repo_name: Optional[str] = Field(None, min_length=1, max_length=255)
+    github_owner: Optional[str] = Field(
+        None, 
+        min_length=1, 
+        max_length=255,
+        pattern=r"^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$",
+        description="GitHub repository owner (alphanumeric with dots, dashes, underscores)"
+    )
+    github_repo_name: Optional[str] = Field(
+        None, 
+        min_length=1, 
+        max_length=255,
+        pattern=r"^[a-zA-Z0-9._-]+$",
+        description="GitHub repository name (alphanumeric with dots, dashes, underscores)"
+    )
 
     model_config = {
         "json_schema_extra": {

@@ -21,6 +21,8 @@ settings = get_settings()
 # Global engine instance (initialized at startup)
 _engine: AsyncEngine | None = None
 _async_session_maker: async_sessionmaker[AsyncSession] | None = None
+_db_available: bool = False  # Track degraded DB state
+_db_error: Exception | None = None  # Store last DB error
 
 
 def get_engine() -> AsyncEngine:
@@ -78,10 +80,22 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
 get_db = get_db_session
 
 
+def is_db_available() -> bool:
+    """Check if database is available (healthy)."""
+    return _db_available
+
+
+def get_db_error() -> Exception | None:
+    """Get the last database error (useful for diagnostics)."""
+    return _db_error
+
+
 async def init_db() -> None:
     """Initialize database connection at startup with retry logic."""
     import asyncio
     from sqlalchemy import text
+    
+    global _db_available, _db_error
     
     logger.info("Initializing database...")
     
@@ -100,8 +114,11 @@ async def init_db() -> None:
                 await session.execute(text("SELECT 1"))
                 logger.info("Database connection test successful")
                 logger.info("Database initialized successfully")
+                _db_available = True
+                _db_error = None
                 return
         except Exception as e:
+            _db_error = e
             if attempt < max_retries:
                 logger.warning(
                     f"Database connection attempt {attempt}/{max_retries} failed: {e}. "
@@ -112,9 +129,13 @@ async def init_db() -> None:
             else:
                 logger.error(
                     f"Database connection failed after {max_retries} attempts: {e}. "
-                    "Allowing startup to continue with degraded database service."
+                    "Starting in degraded mode - DB unavailable for requests."
                 )
-                # Don't raise - allow app to start so HTTP requests can detect and handle the issue
+                _db_available = False
+                # Check if fail-fast is enabled
+                if getattr(settings, 'DATABASE_FAIL_FAST', False):
+                    raise Exception(f"Database connection failed: {e}") from e
+                # Otherwise allow app to start with degraded service
                 return
 
 

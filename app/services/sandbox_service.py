@@ -881,11 +881,16 @@ class SandboxService:
             return  # Both must be set; validation enforced at schema level
         
         try:
+            import shlex
             from app.core.config import get_settings
             settings = get_settings()
             
+            # Escape values to prevent shell injection attacks
+            safe_work_dir = shlex.quote(settings.sandbox_work_dir)
             repo_url = f"https://github.com/{project.github_owner}/{project.github_repo_name}"
-            clone_command = f"cd {settings.sandbox_work_dir} && git clone {repo_url} . --depth 1"
+            safe_repo_url = shlex.quote(repo_url)
+            
+            clone_command = f"cd {safe_work_dir} && git clone {safe_repo_url} . --depth 1"
             
             logger.info(
                 "Auto-cloning repository %s/%s into sandbox %s",

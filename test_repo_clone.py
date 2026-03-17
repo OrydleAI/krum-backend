@@ -27,7 +27,7 @@ except Exception as e:
 
 # Test 2: Create without repo
 try:
-    data = ProjectCreate(name="Test", description="No repo")
+    data = ProjectCreate(name="Test", description="No repo", github_owner=None, github_repo_name=None)
     assert data.github_owner is None
     assert data.github_repo_name is None
     print("✓ Test 2: Create without repo - PASSED")

@@ -175,12 +175,13 @@ class TestAutoCloneLogic:
     """
 
     def test_auto_clone_repo_url_format(self):
-        """Verify GitHub URL is formatted correctly."""
+        """Verify GitHub URL format is correct (without invoking real method)."""
+        # Note: This test uses a literal string to verify the expected format.
+        # In production, SandboxService._auto_clone_repository constructs:
+        # repo_url = f"https://github.com/{project.github_owner}/{project.github_repo_name}"
         owner = "reactjs"
         repo_name = "react"
         expected_url = f"https://github.com/{owner}/{repo_name}"
-
-        # This is what the auto-clone method constructs
         assert expected_url == "https://github.com/reactjs/react"
 
     @pytest.mark.asyncio
@@ -206,3 +207,54 @@ class TestAutoCloneLogic:
 
         # Both should be stored and retrievable
         assert project1.id != project2.id
+
+
+class TestSecurityValidation:
+    """Test schema-level security validation for github_owner and github_repo_name."""
+
+    def test_reject_invalid_owner_format(self):
+        """Should reject owner with invalid characters."""
+        with pytest.raises(ValidationError) as exc_info:
+            ProjectCreate(
+                name="Test",
+                github_owner="invalid owner!",  # Space and special char
+                github_repo_name="valid-repo",
+            )
+        assert "String should match pattern" in str(exc_info.value)
+
+    def test_reject_invalid_repo_name_format(self):
+        """Should reject repo name with invalid characters."""
+        with pytest.raises(ValidationError) as exc_info:
+            ProjectCreate(
+                name="Test",
+                github_owner="valid_owner",
+                github_repo_name="invalid repo!",  # Space and special char
+            )
+        assert "String should match pattern" in str(exc_info.value)
+
+    def test_accept_valid_github_names(self):
+        """Should accept valid GitHub names with dots, dashes, underscores."""
+        # Valid: alphanumeric with dots, dashes, underscores
+        data = ProjectCreate(
+            name="Test",
+            github_owner="some-owner_123",
+            github_repo_name="my.repo-name_v2",
+        )
+        assert data.github_owner == "some-owner_123"
+        assert data.github_repo_name == "my.repo-name_v2"
+
+    def test_reject_shell_injection_attempt(self):
+        """Should reject attempts with shell metacharacters."""
+        with pytest.raises(ValidationError):
+            ProjectCreate(
+                name="Test",
+                github_owner="owner; rm -rf /",
+                github_repo_name="repo",
+            )
+
+        with pytest.raises(ValidationError):
+            ProjectCreate(
+                name="Test",
+                github_owner="owner",
+                github_repo_name="repo && cat /etc/passwd",
+            )
