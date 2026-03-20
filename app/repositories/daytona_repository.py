@@ -8,7 +8,7 @@ Uses AsyncDaytona for native non-blocking operations.
 import logging
 from typing import Optional
 
-from daytona import CreateSandboxFromSnapshotParams
+from daytona import CreateSandboxFromImageParams
 
 from app.core.config import get_settings
 from app.infrastructure.daytona.client import get_async_daytona_client, AsyncDaytona
@@ -47,8 +47,8 @@ class DaytonaRepository:
         client = await self._get_client()
         settings = get_settings()
 
-        params = CreateSandboxFromSnapshotParams(
-            snapshot=settings.daytona_default_snapshot or None,
+        params = CreateSandboxFromImageParams(
+            image=settings.daytona_default_snapshot or "daytonaio/ai-starter:latest",
             labels={
                 "projectId": str(project_id),
                 "createdBy": "krum-ai",

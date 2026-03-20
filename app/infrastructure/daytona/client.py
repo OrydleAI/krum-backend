@@ -15,7 +15,7 @@ from typing import Optional
 from daytona import (
     AsyncDaytona,
     DaytonaConfig,
-    CreateSandboxFromSnapshotParams,
+    CreateSandboxFromImageParams,
     AsyncSandbox,
 )
 

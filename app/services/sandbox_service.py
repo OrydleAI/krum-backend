@@ -341,16 +341,7 @@ class SandboxService:
 
         except Exception as e:
             logger.error("Failed to create sandbox for project %s: %s", project_id, e)
-            # Store error state but don't raise - let frontend handle gracefully
-            sandbox_record = await self.sandbox_repo.create(
-                project_id=project_id,
-                sandbox_id=f"error-{project_id}",
-                sandbox_state="error",
-            )
-            sandbox_record.error_message = str(e)
-            await self.db.commit()
-            # Return error state record instead of raising
-            return sandbox_record
+            raise e
 
     async def get_sandbox(
         self, project_id: int, user_id: int
