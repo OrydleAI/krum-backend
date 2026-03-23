@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     database_pool_size: int = Field(default=20, alias="DATABASE_POOL_SIZE")
     database_max_overflow: int = Field(default=10, alias="DATABASE_MAX_OVERFLOW")
     database_pool_timeout: int = Field(default=30, alias="DATABASE_POOL_TIMEOUT")
-    database_pool_recycle: int = Field(default=3600, alias="DATABASE_POOL_RECYCLE")
+    database_pool_recycle: int = Field(default=300, alias="DATABASE_POOL_RECYCLE")
     database_echo: bool = Field(default=False, alias="DATABASE_ECHO")
 
     # Security

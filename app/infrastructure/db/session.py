@@ -37,6 +37,9 @@ def get_engine() -> AsyncEngine:
             pool_timeout=settings.database_pool_timeout,
             pool_recycle=settings.database_pool_recycle,
             pool_pre_ping=True,  # Verify connections before using
+            connect_args={
+                "prepared_statement_cache_size": 0,  # Prevents asyncpg stale-statement errors on recycled connections
+            },
         )
         logger.info("Database engine created")
 
