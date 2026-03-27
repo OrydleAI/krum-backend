@@ -22,6 +22,7 @@ from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
 from app.repositories.daytona_repository import DaytonaRepository
+from app.services.file_metadata_service import FileMetadataService
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ class SandboxService:
         self.project_repo = ProjectRepository(db)
         self.sandbox_repo = SandboxRepository(db)
         self.daytona_repo = DaytonaRepository()
+        self.file_metadata_service = FileMetadataService(db)
 
     async def create_sandbox_for_project(
         self,
@@ -708,6 +710,9 @@ class SandboxService:
         """
         sandbox_record = await self.get_sandbox(project_id, user_id)
         
+        # Clean up temporary file metadata before stopping
+        await self.file_metadata_service.cleanup_temporary(sandbox_record.id)
+
         sandbox = await self.daytona_repo.get_sandbox(sandbox_record.sandbox_id)
         await self.daytona_repo.stop_sandbox(sandbox)
 

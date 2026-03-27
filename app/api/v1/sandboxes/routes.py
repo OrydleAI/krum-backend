@@ -32,7 +32,14 @@ from app.schemas.sandbox import (
     CommandResponse,
     PreviewLinkResponse,
 )
+from app.schemas.sandbox_file import (
+    FileMetadataRequest,
+    FilePromoteRequest,
+    FilePromoteResponse,
+    SandboxFileResponse,
+)
 from app.services.sandbox_service import SandboxService
+from app.services.file_metadata_service import FileMetadataService
 
 router = APIRouter()
 
@@ -466,4 +473,74 @@ async def get_preview_link(
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+# =============================================================================
+# File Metadata
+# =============================================================================
+
+
+def get_file_metadata_service(db: DBSessionDep) -> FileMetadataService:
+    """Dependency to get file metadata service."""
+    return FileMetadataService(db)
+
+
+@router.post(
+    "/{project_id}/files/metadata",
+    response_model=SandboxFileResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register or update file metadata",
+)
+async def upsert_file_metadata(
+    project_id: int,
+    body: FileMetadataRequest,
+    current_user: CurrentUser,
+    sandbox_service: SandboxService = Depends(get_sandbox_service),
+    file_service: FileMetadataService = Depends(get_file_metadata_service),
+):
+    """Register a file as temporary or persistent."""
+    try:
+        sandbox_record = await sandbox_service.get_sandbox(
+            project_id=project_id, user_id=current_user.id
+        )
+        record = await file_service.mark_file(
+            project_id=project_id,
+            sandbox_id=sandbox_record.id,
+            path=body.path,
+            file_type=body.file_type,
+        )
+        return record
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+
+@router.patch(
+    "/{project_id}/files/promote",
+    response_model=FilePromoteResponse,
+    summary="Promote file to persistent",
+)
+async def promote_file(
+    project_id: int,
+    body: FilePromoteRequest,
+    current_user: CurrentUser,
+    sandbox_service: SandboxService = Depends(get_sandbox_service),
+    file_service: FileMetadataService = Depends(get_file_metadata_service),
+):
+    """Promote a file from temporary to persistent."""
+    try:
+        sandbox_record = await sandbox_service.get_sandbox(
+            project_id=project_id, user_id=current_user.id
+        )
+        record = await file_service.promote_to_persistent(
+            sandbox_id=sandbox_record.id, path=body.path
+        )
+        return record
+    except ProjectNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except SandboxNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

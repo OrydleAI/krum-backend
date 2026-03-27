@@ -8,6 +8,7 @@ from app.infrastructure.db.models.account import AccountModel
 from app.infrastructure.db.models.project import ProjectModel
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.infrastructure.db.models.project_thread import ProjectThreadModel
+from app.infrastructure.db.models.sandbox_file import SandboxFileModel
 from app.infrastructure.db.models.session import SessionModel
 from app.infrastructure.db.models.terminal_session import (
     TerminalEventModel,
@@ -24,6 +25,7 @@ __all__ = [
     "ProjectModel",
     "ProjectThreadModel",
     "ProjectSandboxModel",
+    "SandboxFileModel",
     "TerminalSessionModel",
     "TerminalEventModel",
 ]

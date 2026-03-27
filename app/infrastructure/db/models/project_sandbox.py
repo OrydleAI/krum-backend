@@ -61,6 +61,7 @@ class ProjectSandboxModel(Base):
 
     # Relationships
     project = relationship("ProjectModel", back_populates="sandbox")
+    files = relationship("SandboxFileModel", back_populates="sandbox", cascade="all, delete-orphan")
 
     # Indexes
     __table_args__ = (
