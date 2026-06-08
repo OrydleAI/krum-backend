@@ -39,8 +39,8 @@ from app.schemas.tool import (
     FileUploadItem,
     ExecuteRequest,
     ExecuteResponse,
-    ArchCanvasFromAgentRequest,
 )
+from app.schemas.arch import ReadDiagramRequest, SubmitOperationsRequest
 from app.schemas.sandbox import FileTreeEntry, FullFileTreeResponse
 from app.services.tools import SyncToolsService, get_sandbox_cache
 
@@ -637,51 +637,52 @@ async def invalidate_cache(project_id: int):
 
 
 # =============================================================================
-# Architecture Canvas (Agent-driven)
+# Architecture Canvas — Atomic Operations (New Diagram Agent)
 # =============================================================================
 
+
 @router.post(
-    "/{project_id}/update_arch_canvas",
-    summary="Update architecture canvas from agent (with smart merge)",
+    "/{project_id}/diagram/manifest",
+    summary="Get diagram manifest for agent",
 )
-async def update_arch_canvas_from_agent(
+async def get_diagram_manifest(
     project_id: int,
-    request: ArchCanvasFromAgentRequest,
     db: DBSessionDep,
 ):
-    """Merge agent-generated WorkflowJSON into the project's arch canvas."""
-    from app.repositories.project_repository import ProjectRepository
-    from app.services.arch_normalization import normalize_arch_canvas_data
-    from app.services.arch_merge import merge_arch_canvas
+    """Return manifest of all diagrams with node slugId lists."""
+    from app.services.arch_service import ArchService
 
-    repo = ProjectRepository(db)
-    project = await repo.get_by_id(project_id)
-    if not project:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
+    service = ArchService(db)
+    return await service.get_manifest(project_id)
 
-    current_canvas = normalize_arch_canvas_data(project.arch_canvas_data)
-    incoming_canvas = normalize_arch_canvas_data(request.arch_canvas_data)
-    merged = merge_arch_canvas(current_canvas, incoming_canvas)
 
-    # Extract merge metadata before persisting
-    merge_meta = merged.pop("_merge_meta", {})
+@router.post(
+    "/{project_id}/diagram/read",
+    summary="Read diagram topology for agent",
+)
+async def read_diagram_topology(
+    project_id: int,
+    request: ReadDiagramRequest,
+    db: DBSessionDep,
+):
+    """Return topology (nodes + edges) for requested diagrams."""
+    from app.services.arch_service import ArchService
 
-    updated = await repo.force_update_arch_canvas(project_id, merged)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to update canvas")
+    service = ArchService(db)
+    return await service.get_diagram_topology(project_id, request.view_ids)
 
-    await db.commit()
 
-    # Build stats from merge_meta (nodes_added, nodes_removed, nodes_updated)
-    stats = {
-        k: v for k, v in merge_meta.items()
-        if k not in ("strategy", "similarity")
-    }
+@router.post(
+    "/{project_id}/diagram/operations",
+    summary="Submit atomic operations to modify a diagram",
+)
+async def submit_diagram_operations(
+    project_id: int,
+    request: SubmitOperationsRequest,
+    db: DBSessionDep,
+):
+    """Apply atomic operations to a specific diagram (view)."""
+    from app.services.arch_service import ArchService
 
-    return {
-        "success": True,
-        "new_version": updated.arch_canvas_version,
-        "merge_strategy": merge_meta.get("strategy", "unknown"),
-        "similarity": merge_meta.get("similarity", 0.0),
-        "stats": stats,
-    }
+    service = ArchService(db)
+    return await service.apply_operations(project_id, request)

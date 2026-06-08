@@ -56,6 +56,7 @@ def default_arch_canvas_data_v2() -> dict[str, Any]:
         "views": {
             DEFAULT_VIEW_ID: {
                 "id": DEFAULT_VIEW_ID,
+                "slugId": "view-default",
                 "name": "Context View",
                 "kind": "context",
                 "parentViewId": None,
@@ -413,6 +414,9 @@ def _normalize_v2_model_node(node_id: str, raw: Any) -> dict[str, Any] | None:
         "data": dict(raw["data"]) if _is_dict(raw.get("data")) else {"label": node_id},
     }
 
+    if isinstance(raw.get("slugId"), str) and raw["slugId"]:
+        node["slugId"] = raw["slugId"]
+
     if isinstance(raw.get("parentId"), str):
         node["parentId"] = raw["parentId"]
     # Preserve c4ParentId so the ancestry resolver (hasAncestor) can walk the C4 parent chain.
@@ -555,6 +559,7 @@ def _normalize_v2_view(
     if not _is_dict(raw):
         return {
             "id": view_id,
+            "slugId": view_id,
             "name": "Context View",
             "kind": "context",
             "parentViewId": None,
@@ -609,8 +614,15 @@ def _normalize_v2_view(
 
     membership = _normalize_membership(raw.get("membership"), legacy_node_ids, legacy_edge_ids)
 
+    slug_id = (
+        raw.get("slugId")
+        if isinstance(raw.get("slugId"), str) and raw.get("slugId")
+        else view_id
+    )
+
     view: dict[str, Any] = {
         "id": view_id,
+        "slugId": slug_id,
         "name": raw.get("name") if isinstance(raw.get("name"), str) else "Context View",
         "kind": kind,
         "parentViewId": parent_view_id,
@@ -932,6 +944,7 @@ def _convert_v1_to_v2(v1: dict[str, Any]) -> dict[str, Any]:
 
     view: dict[str, Any] = {
         "id": DEFAULT_VIEW_ID,
+        "slugId": "view-default",
         "name": "Context View",
         "kind": "context",
         "parentViewId": None,
