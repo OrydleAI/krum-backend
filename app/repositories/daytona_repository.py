@@ -42,6 +42,7 @@ class DaytonaRepository:
         project_id: int,
         resources: Optional[dict] = None,
         timeout: int = 90,
+        env_vars: Optional[dict] = None,
     ):
         """Create new sandbox natively."""
         client = await self._get_client()
@@ -60,6 +61,34 @@ class DaytonaRepository:
 
         sandbox = await client.create(params, timeout=timeout)
         logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
+        
+        # Set environment variables if provided
+        if env_vars:
+            try:
+                for key, value in env_vars.items():
+                    await sandbox.set_env_var(key, value)
+                    logger.debug("Set environment variable %s in sandbox %s", key, sandbox.id)
+            except Exception as e:
+                logger.error(
+                    "Failed to set environment variables in sandbox %s: %s",
+                    sandbox.id,
+                    str(e),
+                    exc_info=True
+                )
+                # Attempt cleanup of partially configured sandbox
+                try:
+                    await sandbox.delete()
+                    logger.info("Cleaned up sandbox %s due to env var configuration failure", sandbox.id)
+                except Exception as cleanup_error:
+                    logger.error(
+                        "Failed to cleanup sandbox %s after env var error: %s",
+                        sandbox.id,
+                        str(cleanup_error),
+                        exc_info=True
+                    )
+                # Re-raise original exception
+                raise
+        
         return sandbox
 
     async def start_sandbox(self, sandbox) -> None:

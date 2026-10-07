@@ -164,3 +164,102 @@ class SandboxRepository:
                 updated_at=datetime.now(timezone.utc),
             )
         )
+
+    async def mark_as_complete(
+        self,
+        sandbox_id: str,
+        completion_status: str,
+        pr_url: Optional[str] = None,
+    ) -> tuple[bool, Optional[ProjectSandboxModel]]:
+        """
+        Mark sandbox as complete with final status and PR URL.
+
+        Args:
+            sandbox_id: Daytona sandbox ID.
+            completion_status: Final status ('success', 'failure', 'timeout', 'unknown').
+            pr_url: URL to created PR (if applicable).
+
+        Returns:
+            Tuple of (was_already_complete, sandbox_record).
+            If was_already_complete is True, no update was applied and the
+            current persisted record is returned.
+        """
+        now = datetime.now(timezone.utc)
+        data = {
+            "completion_status": completion_status,
+            "completed_at": now,
+            "updated_at": now,
+        }
+        if pr_url:
+            data["pr_url"] = pr_url
+
+        result = await self.db.execute(
+            update(ProjectSandboxModel)
+            .where(
+                ProjectSandboxModel.sandbox_id == sandbox_id,
+                ProjectSandboxModel.completion_status.is_(None),
+            )
+            .values(**data)
+        )
+
+        sandbox = await self.get_by_sandbox_id(sandbox_id)
+        if not sandbox:
+            return False, None
+
+        was_already_complete = result.rowcount == 0
+        return was_already_complete, sandbox
+
+    async def get_by_id_with_lock(
+        self, sandbox_id: str
+    ) -> Optional[ProjectSandboxModel]:
+        """
+        Get sandbox by ID with row-level lock (FOR UPDATE).
+        
+        Used for idempotency checks before marking completion.
+        Requires transaction to be active.
+
+        Args:
+            sandbox_id: Daytona sandbox ID.
+
+        Returns:
+            Locked sandbox record, or None if not found.
+        """
+        result = await self.db.execute(
+            select(ProjectSandboxModel)
+            .where(ProjectSandboxModel.sandbox_id == sandbox_id)
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def update_completion_idempotent(
+        self,
+        sandbox_id: str,
+        completion_status: str,
+        pr_url: Optional[str] = None,
+    ) -> tuple[bool, Optional[ProjectSandboxModel]]:
+        """
+        Update sandbox completion status idempotently.
+
+        If already completed, return the existing record without modification.
+        If not yet completed, mark as complete and return the updated record.
+
+        Args:
+            sandbox_id: Daytona sandbox ID.
+            completion_status: Desired final status.
+            pr_url: URL to created PR (if applicable).
+
+        Returns:
+            Tuple of (was_already_complete, updated_sandbox_record).
+            If was_already_complete=True, only the existing record is returned
+            unchanged and no values are updated.
+        """
+        sandbox = await self.get_by_id_with_lock(sandbox_id)
+        if not sandbox:
+            return False, None
+
+        # Already completed: return existing record without modification
+        if sandbox.completion_status:
+            return True, sandbox
+
+        # Not yet complete: mark as complete now
+        return await self.mark_as_complete(sandbox_id, completion_status, pr_url)

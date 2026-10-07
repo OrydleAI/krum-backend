@@ -33,7 +33,7 @@ class ProjectSandboxModel(Base):
     resources: Mapped[Optional[dict]] = mapped_column(
         JSON, 
         nullable=True, 
-        default={"cpu": 2, "disk": 20, "memory": 4}
+        default=lambda: {"cpu": 2, "disk": 20, "memory": 4}
     )
     workspace_path: Mapped[str] = mapped_column(
         String(500), nullable=False, default="/workspace"
@@ -58,6 +58,13 @@ class ProjectSandboxModel(Base):
         DateTime(timezone=True), nullable=True
     )
     auto_stop_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    
+    # GitHub Integration & Completion Tracking
+    pr_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    completion_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Relationships
     project = relationship("ProjectModel", back_populates="sandbox")

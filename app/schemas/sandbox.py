@@ -21,6 +21,11 @@ class SandboxCreateRequest(BaseModel):
         description="Optional resource config with cpu, memory, disk",
         examples=[{"cpu": 2, "memory": 4, "disk": 20}],
     )
+    instruction: Optional[str] = Field(
+        default=None,
+        description="Optional task instruction for the agent (defaults to project name)",
+        min_length=1,
+    )
 
 
 class FileWriteRequest(BaseModel):
@@ -164,3 +169,62 @@ class FullFileTreeResponse(BaseModel):
     entries: list[FileTreeEntry] = Field(..., description="Flat list of all entries")
     file_count: int = Field(..., description="Total number of files")
     folder_count: int = Field(..., description="Total number of folders")
+
+
+# =============================================================================
+# Completion Callback (Internal API)
+# =============================================================================
+
+
+class CompletionCallbackRequest(BaseModel):
+    """Request from LangGraph to notify FastAPI of agent completion.
+    
+    ARCHITECTURAL REQUIREMENT: The agent MUST report which branch it worked on
+    via the agent_branch field. This enforces:
+    - Agent autonomy: agent decides and communicates its strategy
+    - Backend trust: backend doesn't assume or guess branch names
+    - Correctness: PR creation uses agent's actual decision, not fallback
+    
+    This preserves User → Agent → System design:
+    - User specifies intent (instruction)
+    - Agent decides execution strategy (branch, tasks, commits)
+    - Agent reports outcomes (agent_branch, exit_code, output)
+    - Backend processes results using agent's reported values (no guessing)
+    """
+
+    sandbox_id: str = Field(
+        ...,
+        min_length=1,
+        description="Daytona sandbox ID where agent executed",
+    )
+    exit_code: int = Field(
+        ...,
+        description="Agent execution exit code (0=success, non-zero=failure)",
+    )
+    agent_branch: str = Field(
+        ...,
+        description="REQUIRED: Git branch where agent pushed work. Must be decided and reported by the agent (e.g., 'krum/agent/sandbox-123', 'feature/auth', or other strategy). Backend does NOT assume or fallback.",
+        min_length=1,
+    )
+    agent_output: Optional[str] = Field(
+        default=None,
+        description="Agent logs or summary output (optional)",
+    )
+
+
+class CompletionCallbackResponse(BaseModel):
+    """Response from FastAPI after handling agent completion."""
+
+    completion_status: str = Field(
+        ...,
+        examples=["success", "failure", "success_no_pr"],
+        description="Final sandbox completion status",
+    )
+    pr_url: Optional[str] = Field(
+        default=None,
+        description="GitHub PR URL if created, None if creation skipped or failed",
+    )
+    message: str = Field(
+        ...,
+        description="Human-readable status message",
+    )

@@ -17,11 +17,18 @@ from app.core.config import get_settings
 from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
+    LangGraphError,
+    LangGraphUnavailableError,
+    LangGraphValidationError,
+    LangGraphTimeoutError,
 )
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.sandbox_repository import SandboxRepository
+from app.repositories.github_installation_repository import GitHubInstallationRepository
 from app.repositories.daytona_repository import DaytonaRepository
+from app.services.github_service import GitHubService, GitHubAuthError
+from app.services.langgraph_service import LangGraphService
 
 logger = logging.getLogger(__name__)
 
@@ -248,27 +255,33 @@ class SandboxService:
         self.db = db
         self.project_repo = ProjectRepository(db)
         self.sandbox_repo = SandboxRepository(db)
+        self.github_install_repo = GitHubInstallationRepository(db)
         self.daytona_repo = DaytonaRepository()
+        self.github_service = GitHubService()
+        self.langgraph_service = LangGraphService()
 
     async def create_sandbox_for_project(
         self,
         project_id: int,
         user_id: int,
         resources: Optional[dict] = None,
+        instruction: Optional[str] = None,
     ) -> ProjectSandboxModel:
         """
-        Create a new sandbox for a project.
+        Create a new sandbox for a project and trigger LangGraph execution.
         
         Args:
             project_id: Project ID
             user_id: User ID for ownership verification
             resources: Optional resource config (cpu, memory, disk)
+            instruction: Optional task instruction for the agent (defaults to project name)
             
         Returns:
             Created ProjectSandboxModel
             
         Raises:
             ProjectNotFoundError: If project not found or user doesn't own it
+            LangGraphError: If agent handoff fails (sandbox destroyed, status set to failed)
         """
         # Verify project exists and user owns it
         project = await self.project_repo.get_by_id(project_id, user_id)
@@ -282,11 +295,47 @@ class SandboxService:
             return existing
 
         try:
+            # Get GitHub installation token if user has connected GitHub
+            github_token = None
+            env_vars = {}
+            try:
+                installations = await self.github_install_repo.get_active_by_user_id(user_id)
+                if installations:
+                    # Use the most recent installation
+                    installation = installations[0]
+                    github_token = await self.github_service.get_installation_token(
+                        installation.installation_id
+                    )
+                    env_vars["GITHUB_TOKEN"] = github_token
+                    logger.info(
+                        "GitHub token injected for user %s (installation %s)",
+                        user_id,
+                        installation.installation_id,
+                    )
+                else:
+                    logger.info(
+                        "No GitHub installation found for user %s - sandbox will not have GitHub access",
+                        user_id,
+                    )
+            except GitHubAuthError as e:
+                logger.warning(
+                    "Failed to get GitHub token for user %s: %s - continuing without GitHub",
+                    user_id,
+                    e,
+                )
+            except Exception as e:
+                logger.warning(
+                    "Error retrieving GitHub token for user %s: %s - continuing without GitHub",
+                    user_id,
+                    e,
+                )
+            
             # Create sandbox in Daytona using async repository
             sandbox = await self.daytona_repo.create_sandbox(
                 project_id=project_id,
                 resources=resources,
                 timeout=30,  # Reduced from 90s to fail faster
+                env_vars=env_vars,
             )
 
             # Create working directory in sandbox with async retry logic
@@ -321,6 +370,15 @@ class SandboxService:
                             pass
                         raise Exception(f"Failed to create working directory: {e}")
 
+            # ===== Auto-Clone Selected Repository =====
+            # If project has a selected GitHub repository, automatically clone it
+            if project.github_owner and project.github_repo_name:
+                await self._auto_clone_repository(
+                    sandbox=sandbox,
+                    project=project,
+                    project_id=project_id,
+                )
+
             # Store sandbox metadata in database (normalize state to 'running')
             normalized_state = self._normalize_state(sandbox.state) if sandbox.state else "running"
             sandbox_record = await self.sandbox_repo.create(
@@ -337,8 +395,129 @@ class SandboxService:
 
             await self.db.commit()
             logger.info("Sandbox created for project %s: %s", project_id, sandbox.id)
+            
+            # ===== Phase 4: Agent Handoff with LangGraph Trigger =====
+            # After sandbox is successfully created and token is injected,
+            # trigger the programmer agent execution on LangGraph.
+            # First, validate that project has a thread_id BEFORE proceeding with LangGraph
+            thread_id = project.latest_thread_id
+            if not thread_id:
+                # Clean up the orphaned sandbox before raising
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+
+                error_message = (
+                    f"Project {project_id} has no thread_id; cannot trigger agent execution"
+                )
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "failed", "error_message": error_message},
+                )
+                await self.db.commit()
+                raise ProjectNotFoundError(
+                    error_message
+                )
+            
+            try:
+                # Use provided instruction or default to project name
+                effective_instruction = instruction or project.name or f"Implementation for project {project_id}"
+                
+                logger.info(
+                    "Triggering LangGraph agent for project %s, sandbox %s, thread %s",
+                    project_id, sandbox.id, thread_id,
+                )
+                
+                # Hand off to agent with execution context only (WHAT to do).
+                # The agent will autonomously decide:
+                # - Which branch to work on
+                # - How to structure and execute the work
+                # - When and how to commit/push results
+                # This preserves User → Agent → System architecture where:
+                # User specifies intent, Agent decides execution strategy,
+                # Backend provides infrastructure only.
+                await self.langgraph_service.trigger_programmer_run(
+                    project_id=str(project_id),
+                    sandbox_id=sandbox.id,
+                    instruction=effective_instruction,
+                    thread_id=thread_id,
+                    user_id=str(user_id),
+                )
+                
+                # Update sandbox status to "queued" (waiting for agent to start executing)
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "queued"},
+                )
+                await self.db.commit()
+                logger.info("LangGraph handoff successful for sandbox %s", sandbox.id)
+                
+            except (LangGraphUnavailableError, LangGraphTimeoutError) as e:
+                # Transient failure: destroy sandbox and mark as failed
+                logger.error(
+                    "LangGraph service unavailable for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                
+                # Return user-friendly error
+                raise LangGraphUnavailableError(
+                    "Agent service temporarily unavailable. Please retry in 30 seconds."
+                ) from e
+            
+            except LangGraphValidationError as e:
+                # Programming error: destroy sandbox
+                logger.error(
+                    "LangGraph validation error for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                raise
+            
+            except LangGraphError as e:
+                # Other LangGraph error: destroy sandbox
+                logger.error(
+                    "LangGraph error for sandbox %s: %s. Cleaning up...",
+                    sandbox.id, e,
+                )
+                try:
+                    await self.daytona_repo.delete_sandbox(sandbox)
+                except Exception as cleanup_error:
+                    logger.warning("Failed to cleanup sandbox %s: %s", sandbox.id, cleanup_error)
+                
+                # Mark sandbox as failed
+                await self.sandbox_repo.update(
+                    sandbox.id,
+                    {"sandbox_state": "failed", "error_message": str(e)},
+                )
+                await self.db.commit()
+                raise
+            
             return sandbox_record
 
+        except ProjectNotFoundError:
+            raise
         except Exception as e:
             logger.error("Failed to create sandbox for project %s: %s", project_id, e)
             # Store error state but don't raise - let frontend handle gracefully
@@ -674,6 +853,96 @@ class SandboxService:
         else:
             logger.warning("Unknown Daytona state: %s", daytona_state)
             return state
+
+    async def _auto_clone_repository(
+        self,
+        sandbox,
+        project,
+        project_id: int,
+    ) -> None:
+        """
+        Automatically clone the project's selected GitHub repository into the sandbox.
+        
+        This method is called after the sandbox working directory is created but before
+        the agent handoff. It enables deterministic repo selection at project creation time
+        rather than relying on the agent to parse the instruction text.
+        
+        Args:
+            sandbox: Daytona sandbox object
+            project: ProjectModel with github_owner and github_repo_name set
+            project_id: Project ID for logging
+            
+        Note:
+            - If clone fails, logs a warning but does NOT fail sandbox creation
+            - Allows graceful degradation: agent can still work with empty directory
+            - Enables agent to override via instructions if needed
+        """
+        if not project.github_owner or not project.github_repo_name:
+            return  # Both must be set; validation enforced at schema level
+        
+        try:
+            import shlex
+            from app.core.config import get_settings
+            settings = get_settings()
+            
+            # Escape values to prevent shell injection attacks
+            safe_work_dir = shlex.quote(settings.sandbox_work_dir)
+            repo_url = f"https://github.com/{project.github_owner}/{project.github_repo_name}"
+            safe_repo_url = shlex.quote(repo_url)
+            
+            clone_command = f"cd {safe_work_dir} && git clone {safe_repo_url} . --depth 1"
+            
+            logger.info(
+                "Auto-cloning repository %s/%s into sandbox %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+            )
+            
+            result = await self.daytona_repo.execute_command(
+                sandbox,
+                clone_command,
+                timeout=60,  # 60 seconds for clone timeout
+            )
+            
+            if result["exit_code"] == 0:
+                logger.info(
+                    "Successfully cloned %s/%s into sandbox %s",
+                    project.github_owner,
+                    project.github_repo_name,
+                    sandbox.id,
+                )
+            else:
+                # Clone failed - log error but don't fail sandbox creation
+                error_msg = result.get("result", "Unknown error")
+                logger.warning(
+                    "Failed to clone %s/%s into sandbox %s (exit code %d): %s",
+                    project.github_owner,
+                    project.github_repo_name,
+                    sandbox.id,
+                    result["exit_code"],
+                    error_msg,
+                )
+                # Continue gracefully - agent can still work or override
+                
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Clone timeout for %s/%s in sandbox %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+            )
+            # Continue gracefully - agent can still work
+            
+        except Exception as e:
+            logger.warning(
+                "Unexpected error auto-cloning %s/%s into sandbox %s: %s",
+                project.github_owner,
+                project.github_repo_name,
+                sandbox.id,
+                e,
+            )
+            # Continue gracefully - agent can still work
 
     async def start_sandbox(self, project_id: int, user_id: int) -> None:
         """

@@ -91,6 +91,58 @@ class Settings(BaseSettings):
         alias="LANGGRAPH_SERVICE_KEY",
         description="Shared secret for LangGraph-to-Backend service auth. Required in production.",
     )
+    langgraph_base_url: str = Field(
+        default="",
+        alias="LANGGRAPH_BASE_URL",
+        description="LangGraph server base URL for backend-initiated run handoff.",
+    )
+    langgraph_request_timeout_seconds: int = Field(
+        default=30,
+        alias="LANGGRAPH_REQUEST_TIMEOUT_SECONDS",
+        description="Timeout for individual LangGraph API calls in seconds.",
+    )
+    langgraph_max_retries: int = Field(
+        default=3,
+        alias="LANGGRAPH_MAX_RETRIES",
+        description="Maximum number of retries for transient LangGraph failures (exponential backoff).",
+    )
+    langgraph_circuit_breaker_threshold: int = Field(
+        default=5,
+        alias="LANGGRAPH_CIRCUIT_BREAKER_THRESHOLD",
+        description="Consecutive LangGraph failures before circuit breaker trips and fails fast.",
+    )
+
+    # GitHub App Integration
+    github_app_id: str = Field(
+        default="",
+        alias="GITHUB_APP_ID",
+        description="GitHub App ID used to mint app JWTs.",
+    )
+    github_app_private_key: str = Field(
+        default="",
+        alias="GITHUB_APP_PRIVATE_KEY",
+        description="GitHub App private key PEM used to sign app JWTs.",
+    )
+    github_webhook_secret: str = Field(
+        default="",
+        alias="GITHUB_WEBHOOK_SECRET",
+        description="Webhook secret used to validate GitHub webhook signatures.",
+    )
+    github_api_base_url: str = Field(
+        default="https://api.github.com",
+        alias="GITHUB_API_BASE_URL",
+        description="GitHub REST API base URL.",
+    )
+    github_completion_pr_base_branch: str = Field(
+        default="main",
+        alias="GITHUB_COMPLETION_PR_BASE_BRANCH",
+        description="Target branch for completion PRs created from agent branches (e.g., 'main', 'develop').",
+    )
+    github_completion_pr_labels: list[str] = Field(
+        default=["ai-generated", "agent-completion"],
+        alias="GITHUB_COMPLETION_PR_LABELS",
+        description="Labels to apply to PRs created on agent completion (comma-separated or JSON array).",
+    )
 
     # Frontend
     frontend_url: str = Field(default="http://localhost:3000", alias="FRONTEND_URL")
@@ -100,6 +152,18 @@ class Settings(BaseSettings):
         default="",
         alias="REDIS_URL",
         description="Redis URL for shared caching. Empty string disables Redis (falls back to in-memory).",
+    )
+    github_token_rate_limit_per_hour: int = Field(
+        default=60,
+        alias="GITHUB_TOKEN_RATE_LIMIT_PER_HOUR",
+        description="Per-installation GitHub token issuance limit per hour.",
+    )
+
+    # Background Workers
+    sandbox_cleanup_queue_name: str = Field(
+        default="sandbox_destruction",
+        alias="SANDBOX_CLEANUP_QUEUE_NAME",
+        description="Queue name for async sandbox destruction jobs.",
     )
 
     # Daytona
@@ -187,6 +251,24 @@ class Settings(BaseSettings):
                     pass
             # Fall back to comma-separated
             return [origin.strip() for origin in v.split(",")]
+        return v
+
+    @field_validator("github_completion_pr_labels", mode="before")
+    @classmethod
+    def parse_github_pr_labels(cls, v: str | list[str]) -> list[str]:
+        """Parse GitHub PR labels from JSON array or comma-separated string."""
+        import json
+        
+        if isinstance(v, str):
+            # Try to parse as JSON first
+            v = v.strip()
+            if v.startswith("["):
+                try:
+                    return json.loads(v)
+                except json.JSONDecodeError:
+                    pass
+            # Fall back to comma-separated
+            return [label.strip() for label in v.split(",")]
         return v
 
     @property

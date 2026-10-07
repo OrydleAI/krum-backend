@@ -21,6 +21,8 @@ settings = get_settings()
 # Global engine instance (initialized at startup)
 _engine: AsyncEngine | None = None
 _async_session_maker: async_sessionmaker[AsyncSession] | None = None
+_db_available: bool = False  # Track degraded DB state
+_db_error: Exception | None = None  # Store last DB error
 
 
 def get_engine() -> AsyncEngine:
@@ -78,9 +80,22 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
 get_db = get_db_session
 
 
+def is_db_available() -> bool:
+    """Check if database is available (healthy)."""
+    return _db_available
+
+
+def get_db_error() -> Exception | None:
+    """Get the last database error (useful for diagnostics)."""
+    return _db_error
+
+
 async def init_db() -> None:
-    """Initialize database connection at startup."""
+    """Initialize database connection at startup with retry logic."""
+    import asyncio
     from sqlalchemy import text
+    
+    global _db_available, _db_error
     
     logger.info("Initializing database...")
     
@@ -88,16 +103,40 @@ async def init_db() -> None:
     get_engine()
     get_session_maker()
     
-    # Test connection
-    try:
-        async with _async_session_maker() as session:
-            await session.execute(text("SELECT 1"))
-            logger.info("Database connection test successful")
-    except Exception as e:
-        logger.error("Database connection test failed: %s", e)
-        raise
+    # Test connection with retries
+    max_retries = 5
+    retry_delay = 2  # seconds
     
-    logger.info("Database initialized successfully")
+    for attempt in range(1, max_retries + 1):
+        try:
+            session_maker = get_session_maker()
+            async with session_maker() as session:
+                await session.execute(text("SELECT 1"))
+                logger.info("Database connection test successful")
+                logger.info("Database initialized successfully")
+                _db_available = True
+                _db_error = None
+                return
+        except Exception as e:
+            _db_error = e
+            if attempt < max_retries:
+                logger.warning(
+                    f"Database connection attempt {attempt}/{max_retries} failed: {e}. "
+                    f"Retrying in {retry_delay}s..."
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 10)  # Exponential backoff, max 10s
+            else:
+                logger.error(
+                    f"Database connection failed after {max_retries} attempts: {e}. "
+                    "Starting in degraded mode - DB unavailable for requests."
+                )
+                _db_available = False
+                # Check if fail-fast is enabled
+                if getattr(settings, 'DATABASE_FAIL_FAST', False):
+                    raise Exception(f"Database connection failed: {e}") from e
+                # Otherwise allow app to start with degraded service
+                return
 
 
 async def close_db() -> None:

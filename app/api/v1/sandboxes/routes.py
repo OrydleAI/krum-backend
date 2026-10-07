@@ -5,6 +5,7 @@ Provides endpoints for sandbox lifecycle management, file operations,
 and command execution.
 """
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, HTTPException, status
@@ -16,6 +17,10 @@ from app.infrastructure.db.models.user import UserModel
 from app.domain.projects.exceptions import (
     ProjectNotFoundError,
     SandboxNotFoundError,
+    LangGraphError,
+    LangGraphUnavailableError,
+    LangGraphTimeoutError,
+    LangGraphValidationError,
 )
 from app.schemas.sandbox import (
     SandboxCreateRequest,
@@ -34,6 +39,7 @@ from app.schemas.sandbox import (
 )
 from app.services.sandbox_service import SandboxService
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -100,7 +106,8 @@ async def create_sandbox(
     """
     Create a new sandbox for a project.
     
-    Creates a Daytona sandbox and stores metadata in database.
+    Creates a Daytona sandbox, stores metadata in database, injects GitHub token,
+    and triggers LangGraph agent execution.
     """
     try:
         request = request or SandboxCreateRequest()
@@ -108,6 +115,7 @@ async def create_sandbox(
             project_id=project_id,
             user_id=current_user.id,
             resources=request.resources,
+            instruction=request.instruction,
         )
         return SandboxStatusResponse(
             project_id=sandbox.project_id,
@@ -121,10 +129,32 @@ async def create_sandbox(
         )
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except Exception as e:
+    except LangGraphUnavailableError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
+    except LangGraphTimeoutError as e:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(e),
+        )
+    except LangGraphValidationError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except LangGraphError as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create sandbox: {str(e)}",
+            detail="Agent orchestration failed",
+        )
+    except Exception:
+        # Log full error details server-side, return generic message to client
+        logger.exception(
+            "Unexpected error during sandbox creation for project %s",
+            project_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create sandbox",
         )
 
 

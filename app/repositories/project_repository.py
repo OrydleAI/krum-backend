@@ -21,7 +21,12 @@ class ProjectRepository:
         self.db = db
 
     async def create(
-        self, user_id: int, name: str, description: Optional[str] = None
+        self,
+        user_id: int,
+        name: str,
+        description: Optional[str] = None,
+        github_owner: Optional[str] = None,
+        github_repo_name: Optional[str] = None,
     ) -> ProjectModel:
         """Create a new project."""
         project = ProjectModel(
@@ -29,6 +34,8 @@ class ProjectRepository:
             name=name,
             description=description,
             status="active",
+            github_owner=github_owner,
+            github_repo_name=github_repo_name,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
