@@ -194,6 +194,30 @@ class ExecuteRequest(BaseModel):
     """Request for shell command execution."""
     
     command: str = Field(..., description="Shell command to execute")
+    checkpoint_id: Optional[str] = Field(
+        None,
+        description="Optional HITL checkpoint ID associated with this command.",
+    )
+    hitl_decision: Optional[str] = Field(
+        None,
+        description="Optional decision label (approve/edit/reject/escalate/request_changes).",
+    )
+    hitl_feedback: Optional[str] = Field(
+        None,
+        description="Optional human feedback captured during HITL decision.",
+    )
+    action_class: Optional[str] = Field(
+        None,
+        description="Optional HITL action class (READ/WRITE/EDIT/EXECUTE/NETWORK/DELETE/DELEGATE).",
+    )
+    risk_level: Optional[str] = Field(
+        None,
+        description="Optional HITL risk level (low/medium/high/critical).",
+    )
+    user_id: Optional[int] = Field(
+        None,
+        description="Optional originating user identifier from trusted internal caller.",
+    )
 
 
 class ArchCanvasFromAgentRequest(BaseModel):

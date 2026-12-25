@@ -134,6 +134,31 @@ class Settings(BaseSettings):
         description="Working directory to create in sandbox",
     )
 
+    # Sandbox resource limits (informational — enforced by cgroups)
+    sandbox_cpu_default: float = Field(default=0.5, alias="SANDBOX_CPU_DEFAULT")
+    sandbox_cpu_max: float = Field(default=2.0, alias="SANDBOX_CPU_MAX")
+    sandbox_memory_default_mb: int = Field(default=512, alias="SANDBOX_MEMORY_DEFAULT_MB")
+    sandbox_memory_max_mb: int = Field(default=2048, alias="SANDBOX_MEMORY_MAX_MB")
+    sandbox_disk_default_gb: int = Field(default=1, alias="SANDBOX_DISK_DEFAULT_GB")
+    sandbox_disk_max_gb: int = Field(default=5, alias="SANDBOX_DISK_MAX_GB")
+    sandbox_plan_tier: str = Field(
+        default="pro",
+        alias="SANDBOX_PLAN_TIER",
+        description="Plan tier: free, pro, enterprise",
+    )
+
+    # Terminal rate limits
+    terminal_rate_limit_per_minute: int = Field(
+        default=60,
+        alias="TERMINAL_RATE_LIMIT_PER_MINUTE",
+        description="Max commands per minute per terminal session",
+    )
+    terminal_rate_limit_per_hour: int = Field(
+        default=1000,
+        alias="TERMINAL_RATE_LIMIT_PER_HOUR",
+        description="Max commands per hour per terminal session",
+    )
+
     # Workers
     worker_enabled: bool = Field(
         default=True,

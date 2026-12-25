@@ -3,7 +3,11 @@ Sandbox cleanup worker.
 
 Periodically finds sandboxes that have been idle longer than their
 configured auto-stop interval and stops them via the Daytona API.
-Also retries deletion of sandboxes stuck in ``pending_deletion`` state.
+
+STRICT MODE:
+- Auto-stop for idle sandboxes is allowed (non-destructive).
+- Auto-delete is NOT allowed. ``pending_deletion`` sandboxes remain queued
+    until an explicit user approval route executes destructive deletion.
 """
 
 import asyncio
@@ -13,15 +17,16 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.infrastructure.db.models.project_sandbox import ProjectSandboxModel
+from app.infrastructure.db.models.terminal_session import TerminalSessionModel
 from app.infrastructure.db.session import get_session_maker
-from app.infrastructure.daytona.client import get_async_daytona_client
+from app.repositories.daytona_repository import DaytonaRepository
 from app.workers.base import PeriodicWorker
 
 logger = logging.getLogger(__name__)
 
 
 class SandboxCleanupWorker(PeriodicWorker):
-    """Stops idle sandboxes and retries failed deletions."""
+    """Stops idle sandboxes and keeps pending deletions queued for approval."""
 
     def __init__(
         self,
@@ -42,92 +47,121 @@ class SandboxCleanupWorker(PeriodicWorker):
         session_maker = get_session_maker()
         async with session_maker() as session:
             await self._stop_idle_sandboxes(session)
-            await self._retry_pending_deletions(session)
+            await self._review_pending_deletions(session)
 
     # ------------------------------------------------------------------
     # Idle sandbox cleanup
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _ensure_utc(dt: datetime | None) -> datetime | None:
+        """Normalize DB datetimes to timezone-aware UTC."""
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
+
+    async def _has_active_terminal_session(self, session, sandbox_id: str) -> bool:
+        """Return True when at least one active terminal session is bound to sandbox."""
+        result = await session.execute(
+            select(TerminalSessionModel.id).where(
+                TerminalSessionModel.sandbox_id == sandbox_id,
+                TerminalSessionModel.status == "active",
+            )
+        )
+        return result.first() is not None
+
     async def _stop_idle_sandboxes(self, session) -> None:
-        """Find running sandboxes idle beyond threshold and stop them."""
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=self.idle_timeout_minutes)
+        """Stop running sandboxes that exceeded idle timeout and have no active sessions."""
+        now = datetime.now(timezone.utc)
+        default_cutoff = now - timedelta(minutes=self.idle_timeout_minutes)
 
         result = await session.execute(
             select(ProjectSandboxModel).where(
-                ProjectSandboxModel.sandbox_state == "started",
-                ProjectSandboxModel.last_accessed_at < cutoff,
+                ProjectSandboxModel.sandbox_state.in_(["running", "started", "starting"]),
             )
         )
-        idle_sandboxes = result.scalars().all()
-
-        if not idle_sandboxes:
+        sandboxes = result.scalars().all()
+        if not sandboxes:
             return
 
-        logger.info("Found %d idle sandbox(es) to stop", len(idle_sandboxes))
-        daytona = await get_async_daytona_client()
+        daytona_repo = DaytonaRepository()
+        stopped = 0
+        skipped_active = 0
+        errored = 0
 
-        for sb in idle_sandboxes:
-            try:
-                sandbox = await daytona.get(sb.sandbox_id)
-                await daytona.stop(sandbox, timeout=15.0)
-                
-                sb.sandbox_state = "stopped"
-                sb.updated_at = datetime.now(timezone.utc)
-                logger.info("Stopped idle sandbox %s (project %d)", sb.sandbox_id, sb.project_id)
+        for sb in sandboxes:
+            last_accessed = self._ensure_utc(sb.last_accessed_at) or self._ensure_utc(sb.updated_at)
+            auto_stop_minutes = sb.auto_stop_minutes if sb.auto_stop_minutes and sb.auto_stop_minutes > 0 else self.idle_timeout_minutes
+            cutoff = now - timedelta(minutes=auto_stop_minutes)
 
-                # Close any active terminal sessions tied to this sandbox
-                from app.services.terminal_service import TerminalService
-                terminal_svc = TerminalService(session)
-                await terminal_svc.close_all_for_sandbox(sb.sandbox_id)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to stop sandbox %s: %s", sb.sandbox_id, exc
+            # Fallback to worker-level timeout if record timestamp is missing.
+            if last_accessed is None:
+                last_accessed = default_cutoff - timedelta(seconds=1)
+
+            if last_accessed > cutoff:
+                continue
+
+            if await self._has_active_terminal_session(session, sb.sandbox_id):
+                skipped_active += 1
+                logger.debug(
+                    "Skipping idle stop for sandbox %s due to active terminal session",
+                    sb.sandbox_id,
                 )
+                continue
+
+            try:
+                sandbox = await daytona_repo.get_sandbox(sb.sandbox_id)
+                await daytona_repo.stop_sandbox(sandbox)
+                sb.sandbox_state = "stopped"
+                sb.state_checked_at = now
+                sb.updated_at = now
+                sb.error_message = None
+                sb.failure_count = 0
+                stopped += 1
+                logger.info("Stopped idle sandbox %s", sb.sandbox_id)
+            except Exception as exc:
+                errored += 1
+                sb.failure_count = (sb.failure_count or 0) + 1
+                sb.last_failure_at = now
+                sb.updated_at = now
+                sb.error_message = f"Idle stop failed: {exc}"
+                logger.warning("Failed to stop idle sandbox %s: %s", sb.sandbox_id, exc)
 
         await session.commit()
+        logger.debug(
+            "Sandbox cleanup idle pass: scanned=%d stopped=%d skipped_active=%d errors=%d",
+            len(sandboxes),
+            stopped,
+            skipped_active,
+            errored,
+        )
 
     # ------------------------------------------------------------------
-    # Retry pending deletions
+    # Pending deletion review (fail-closed)
     # ------------------------------------------------------------------
 
-    async def _retry_pending_deletions(self, session) -> None:
-        """Retry deletion of sandboxes stuck in pending_deletion state."""
-        from app.repositories.project_repository import ProjectRepository
-        from app.repositories.sandbox_repository import SandboxRepository
-
+    async def _review_pending_deletions(self, session) -> None:
+        """Keep pending deletions visible while waiting for explicit approval."""
+        now = datetime.now(timezone.utc)
         result = await session.execute(
-            select(ProjectSandboxModel).where(
-                ProjectSandboxModel.sandbox_state == "pending_deletion",
-            )
+            select(ProjectSandboxModel).where(ProjectSandboxModel.sandbox_state == "pending_deletion")
         )
         pending = result.scalars().all()
-
         if not pending:
             return
 
-        logger.info("Found %d sandbox(es) pending deletion", len(pending))
-        daytona = await get_async_daytona_client()
-        sandbox_repo = SandboxRepository(session)
-        project_repo = ProjectRepository(session)
-
         for sb in pending:
-            try:
-                sandbox = await daytona.get(sb.sandbox_id)
-                await daytona.delete(sandbox, timeout=15.0)
-            except Exception as exc:
-                # If Daytona says not found, treat as already deleted
-                if "not found" not in str(exc).lower():
-                    logger.warning(
-                        "Still cannot delete sandbox %s: %s", sb.sandbox_id, exc
-                    )
-                    continue
+            if not sb.error_message:
+                sb.error_message = (
+                    "Awaiting explicit deletion approval. "
+                    "Auto-delete is disabled in strict HITL mode."
+                )
+                sb.updated_at = now
 
-            try:
-                await project_repo.update(sb.project_id, {"sandbox_id": None})
-                await session.flush()
-                await sandbox_repo.delete(sb.sandbox_id)
-                await session.commit()
-                logger.info("Cleaned up pending sandbox %s", sb.sandbox_id)
-            except Exception as exc:
-                await session.rollback()
-                logger.error("DB cleanup failed for sandbox %s: %s", sb.sandbox_id, exc)
+        await session.commit()
+        logger.info(
+            "Sandbox cleanup: %d sandbox(es) remain pending explicit deletion approval",
+            len(pending),
+        )

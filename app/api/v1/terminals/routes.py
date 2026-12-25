@@ -16,12 +16,15 @@ from fastapi import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser, DBSessionDep
+from app.core.config import get_settings
 from app.domain.projects.exceptions import ProjectNotFoundError, SandboxNotFoundError
 from app.infrastructure.db.session import get_db_session
 from app.schemas.terminal import (
+    ResourceLimitsResponse,
     TerminalCreateRequest,
     TerminalEventsResponse,
     TerminalInputRequest,
+    TerminalKillRequest,
     TerminalSessionListResponse,
     TerminalSessionResponse,
 )
@@ -29,6 +32,7 @@ from app.services.terminal_service import (
     TerminalClosedError,
     TerminalLimitError,
     TerminalNotFoundError,
+    TerminalRateLimitError,
     TerminalService,
 )
 from app.services.terminal_security import CommandSecurityError
@@ -41,6 +45,20 @@ router = APIRouter()
 def get_terminal_service(db: DBSessionDep) -> TerminalService:
     """Dependency to build TerminalService."""
     return TerminalService(db)
+
+
+def _build_resource_limits() -> ResourceLimitsResponse:
+    """Build resource limits from current settings."""
+    settings = get_settings()
+    return ResourceLimitsResponse(
+        cpu_default=settings.sandbox_cpu_default,
+        cpu_max=settings.sandbox_cpu_max,
+        memory_default_mb=settings.sandbox_memory_default_mb,
+        memory_max_mb=settings.sandbox_memory_max_mb,
+        disk_default_gb=settings.sandbox_disk_default_gb,
+        disk_max_gb=settings.sandbox_disk_max_gb,
+        plan_tier=settings.sandbox_plan_tier,
+    )
 
 
 # =========================================================================
@@ -70,6 +88,7 @@ async def create_terminal(
             cols=request.cols or 120,
             rows=request.rows or 24,
         )
+        result["resource_limits"] = _build_resource_limits()
         return TerminalSessionResponse(**result)
     except ProjectNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -168,14 +187,54 @@ async def send_input(
             session_id=session_id,
             user_id=current_user.id,
             command=request.data,
+            timeout=request.timeout,
         )
         return result
     except TerminalNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TerminalClosedError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except TerminalRateLimitError as e:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
     except CommandSecurityError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+
+@router.post(
+    "/{project_id}/{session_id}/kill",
+    summary="Kill a process in the terminal session",
+)
+async def kill_process(
+    project_id: int,
+    session_id: str,
+    request: TerminalKillRequest,
+    current_user: CurrentUser,
+    service: TerminalService = Depends(get_terminal_service),
+):
+    """Send SIGTERM to a process running inside the terminal's sandbox.
+
+    The platform sends SIGKILL after a 3-second grace period if the
+    process does not exit.
+    """
+    try:
+        # Use execute_command to run kill in the sandbox
+        result = await service.execute_command(
+            session_id=session_id,
+            user_id=current_user.id,
+            command=f"kill -TERM {request.pid} 2>/dev/null; "
+                    f"sleep 3; "
+                    f"kill -9 {request.pid} 2>/dev/null; "
+                    f"echo 'Process {request.pid} terminated'",
+        )
+        return {
+            "pid": request.pid,
+            "exit_code": result["exit_code"],
+            "output": result["output"],
+        }
+    except TerminalNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except TerminalClosedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
 
 @router.get(
@@ -225,9 +284,12 @@ async def terminal_ws(
       { "type": "ping" }
 
     Server → Client messages (JSON):
-      { "type": "output", "data": "...", "stream": "stdout", "seq": N }
-      { "type": "status", "status": "closed" }
-      { "type": "error",  "data": "..." }
+            { "type": "terminal.output", "data": "...", "stream": "stdout", "seq": N }
+            { "type": "terminal.exit",   "exitCode": 0, "durationMs": 12, "cwd": "/home/krum" }
+      { "type": "status",         "status": "connected" | "closed" }
+      { "type": "error",          "data": "..." }
+      { "type": "filter.blocked", "data": "..." }
+      { "type": "session.error",  "data": "...", "retryable": bool }
       { "type": "pong" }
     """
     # Extract user identity from headers or query
@@ -269,6 +331,17 @@ async def terminal_ws(
             await websocket.close(code=4002, reason="Session is closed")
             return
 
+        # Build resource limits for session context
+        settings = get_settings()
+        resource_limits = {
+            "cpu": f"{settings.sandbox_cpu_default} vCPU (max {settings.sandbox_cpu_max})",
+            "memory": f"{settings.sandbox_memory_default_mb} MB (max {settings.sandbox_memory_max_mb})",
+            "disk": f"{settings.sandbox_disk_default_gb} GB (max {settings.sandbox_disk_max_gb})",
+            "timeout": f"{30}s default, {300}s max",
+            "rate_limit": f"{settings.terminal_rate_limit_per_minute}/min, {settings.terminal_rate_limit_per_hour}/hr",
+            "plan_tier": settings.sandbox_plan_tier,
+        }
+
         # Send ready signal with session info for prompt rendering
         await websocket.send_json(
             {
@@ -276,6 +349,7 @@ async def terminal_ws(
                 "status": "connected",
                 "data": session_data["cwd"],
                 "shell": session_data.get("shell", "/bin/bash"),
+                "resource_limits": resource_limits,
             }
         )
 
@@ -310,16 +384,22 @@ async def terminal_ws(
                         cwd = updated.get("cwd", "~")
                         await websocket.send_json(
                             {
-                                "type": "output",
+                                "type": "terminal.output",
                                 "data": result["output"],
                                 "stream": "stdout",
-                                "exit_code": result["exit_code"],
-                                "cwd": cwd,
                                 "seq": result["seq_end"],
                             }
                         )
+                        await websocket.send_json(
+                            {
+                                "type": "terminal.exit",
+                                "exitCode": result["exit_code"],
+                                "durationMs": result.get("duration_ms", 0),
+                                "cwd": cwd,
+                            }
+                        )
                     except CommandSecurityError as exc:
-                        # Get current cwd for prompt even on blocked commands
+                        # filter.blocked — security filter blocked this command
                         try:
                             current = await service.get_session(session_id, user_id)
                             cwd = current.get("cwd", "~")
@@ -327,12 +407,23 @@ async def terminal_ws(
                             cwd = "~"
                         await websocket.send_json(
                             {
-                                "type": "output",
-                                "data": f"\033[31m{exc}\033[0m\n",
-                                "stream": "stderr",
-                                "exit_code": 1,
+                                "type": "filter.blocked",
+                                "data": f"Blocked: {exc.reason}.",
                                 "cwd": cwd,
-                                "seq": -1,
+                                "security_event": exc.event.to_dict() if exc.event else None,
+                            }
+                        )
+                    except TerminalRateLimitError as exc:
+                        try:
+                            current = await service.get_session(session_id, user_id)
+                            cwd = current.get("cwd", "~")
+                        except Exception:
+                            cwd = "~"
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "data": str(exc),
+                                "cwd": cwd,
                             }
                         )
                     except TerminalClosedError:
@@ -343,7 +434,11 @@ async def terminal_ws(
                     except Exception as exc:
                         logger.exception("Terminal exec error: %s", exc)
                         await websocket.send_json(
-                            {"type": "error", "data": str(exc)}
+                            {
+                                "type": "session.error",
+                                "data": str(exc),
+                                "retryable": True,
+                            }
                         )
 
                 elif msg_type == "resize":
@@ -361,7 +456,11 @@ async def terminal_ws(
             logger.exception("WebSocket error for terminal %s: %s", session_id, exc)
             try:
                 await websocket.send_json(
-                    {"type": "error", "data": "Internal server error"}
+                    {
+                        "type": "session.error",
+                        "data": "Internal server error",
+                        "retryable": False,
+                    }
                 )
             except Exception:
                 pass

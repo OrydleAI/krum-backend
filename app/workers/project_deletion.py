@@ -45,7 +45,7 @@ class ProjectDeletionWorker(PeriodicWorker):
             await self._process_deleted_projects(session)
 
     async def _process_deleted_projects(self, session) -> None:
-        """Find soft-deleted projects with remaining sandboxes and clean them up."""
+        """Find soft-deleted projects that haven't had their sandboxes marked for deletion."""
         result = await session.execute(
             select(ProjectModel).where(
                 ProjectModel.status == "deleted",
@@ -58,7 +58,6 @@ class ProjectDeletionWorker(PeriodicWorker):
             return
 
         logger.info("Found %d deleted project(s) with orphan sandboxes", len(projects))
-        daytona = await get_async_daytona_client()
         project_repo = ProjectRepository(session)
         sandbox_repo = SandboxRepository(session)
 
@@ -69,34 +68,11 @@ class ProjectDeletionWorker(PeriodicWorker):
                 await project_repo.update(project.id, {"sandbox_id": None})
                 await session.commit()
                 continue
-
-            # Try to delete from Daytona
-            try:
-                sandbox = await daytona.get(sandbox_record.sandbox_id)
-                await daytona.delete(sandbox, timeout=15.0)
-            except Exception as exc:
-                if "not found" not in str(exc).lower():
-                    logger.warning(
-                        "Cannot delete Daytona sandbox %s for project %d: %s",
-                        sandbox_record.sandbox_id,
-                        project.id,
-                        exc,
-                    )
-                    continue
-
-            # Clean up DB records
-            try:
-                await project_repo.update(project.id, {"sandbox_id": None})
-                await session.flush()
-                await sandbox_repo.delete(sandbox_record.sandbox_id)
+                
+            # STRICT POLICY: Do NOT autonomously call daytona.delete.
+            # Only update state to pending_deletion to queue for manual approval.
+            if sandbox_record.sandbox_state != "pending_deletion":
+                sandbox_record.sandbox_state = "pending_deletion"
+                sandbox_record.updated_at = datetime.now(timezone.utc)
                 await session.commit()
-                logger.info(
-                    "Cleaned up sandbox for deleted project %d", project.id
-                )
-            except Exception as exc:
-                await session.rollback()
-                logger.error(
-                    "DB cleanup failed for project %d sandbox: %s",
-                    project.id,
-                    exc,
-                )
+                logger.info("Queued sandbox %s for manual deletion (Project %d)", sandbox_record.sandbox_id, project.id)
